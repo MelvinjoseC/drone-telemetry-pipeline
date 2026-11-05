@@ -2,22 +2,27 @@
 lambda_function.py
 ────────────────────────────────────────────────────────
 AWS Lambda triggered by Kinesis Data Stream.
-Processes drone telemetry records and stores to S3.
+Processes drone telemetry records, detects anomalies,
+publishes SNS alerts for critical safety violations,
+and stores telemetry to S3 partitioned data lake.
 
 Trigger : Kinesis Data Stream (DroneDataStream)
 Output  : S3 bucket (drone-telemetry-data)
-          Path: telemetry/YYYY/MM/DD/HH/drone_id_timestamp.json
+          Path: telemetry/year=YYYY/month=MM/day=DD/hour=HH/...
+Alerts  : Amazon SNS topic (Critical Anomaly Alerts)
 Author  : Melvin Chacko Jose
 ────────────────────────────────────────────────────────
 """
 
-import os
-import json
-import boto3
 import base64
+import json
 import logging
+import os
+import time
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
+import boto3
 from anomaly_detector import detect_anomalies
 from telemetry_model import validate_telemetry
 
@@ -26,7 +31,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-def log_json(level, message, extra=None):
+def log_json(level: str, message: str, extra: Optional[Dict[str, Any]] = None):
     """Output structured JSON log to stdout for CloudWatch ingestion."""
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -38,11 +43,12 @@ def log_json(level, message, extra=None):
     print(json.dumps(record))
 
 
-# ── AWS Clients ───────────────────────────────────
+# ── AWS Clients & Configuration ────────────────────
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 s3 = boto3.client("s3", region_name=AWS_REGION)
+sns = boto3.client("sns", region_name=AWS_REGION)
 
-# Read S3 bucket name from environment variable
+# Read S3 & SNS config from environment variables
 S3_BUCKET = os.environ.get("S3_BUCKET", "drone-telemetry-data")
 DEAD_LETTER_PREFIX = os.environ.get("DEAD_LETTER_PREFIX", "dead-letter")
 ENABLE_QUARANTINE = os.environ.get("ENABLE_QUARANTINE", "true").lower() in (
@@ -52,9 +58,20 @@ ENABLE_QUARANTINE = os.environ.get("ENABLE_QUARANTINE", "true").lower() in (
 )
 AGGREGATION_MODE = os.environ.get("AGGREGATION_MODE", "RECORD").upper()
 
+SNS_ALERT_TOPIC_ARN = os.environ.get("SNS_ALERT_TOPIC_ARN", "")
+ENABLE_SNS_ALERTS = os.environ.get("ENABLE_SNS_ALERTS", "true").lower() in (
+    "true",
+    "1",
+    "yes",
+)
+ALERT_COOLDOWN_SECONDS = int(os.environ.get("ALERT_COOLDOWN_SECONDS", "60"))
+
+# In-memory execution context cooldown cache: (drone_id, code) -> last_sent_timestamp
+_ALERT_COOLDOWN_CACHE: Dict[str, float] = {}
+
 
 # ── S3 Key Builder ────────────────────────────────
-def build_s3_key(drone_id, timestamp_str):
+def build_s3_key(drone_id: str, timestamp_str: str) -> str:
     """
     Build a Hive-compatible partitioned S3 path for easy querying via Athena/Glue.
     Example: telemetry/year=2024/month=01/day=15/hour=10/DRONE-001_2024-01-15T10-30-00Z.json
@@ -72,7 +89,7 @@ def build_s3_key(drone_id, timestamp_str):
 
 
 # ── Process single record ─────────────────────────
-def process_record(record):
+def process_record(record: Dict[str, Any]) -> Dict[str, Any]:
     """Decode and validate one Kinesis record."""
     try:
         # Kinesis data is base64 encoded
@@ -102,7 +119,7 @@ def process_record(record):
 
 
 # ── Store to S3 ───────────────────────────────────
-def store_to_s3(payload):
+def store_to_s3(payload: Dict[str, Any]) -> str:
     """Write telemetry record to S3 as JSON."""
     key = build_s3_key(payload["drone_id"], payload["timestamp"])
     body = json.dumps(payload, indent=2)
@@ -111,7 +128,7 @@ def store_to_s3(payload):
     return key
 
 
-def store_batch_to_s3(payloads):
+def store_batch_to_s3(payloads: List[Dict[str, Any]]) -> List[str]:
     """
     Micro-batch write: Aggregate multiple telemetry payloads into partition-aligned
     Newline-Delimited JSON (NDJSON) files in S3.
@@ -120,14 +137,17 @@ def store_batch_to_s3(payloads):
     if not payloads:
         return []
 
-    partitions = {}
+    partitions: Dict[str, List[Dict[str, Any]]] = {}
     for p in payloads:
         try:
             dt = datetime.fromisoformat(p["timestamp"].replace("Z", "+00:00"))
         except Exception:
             dt = datetime.now(timezone.utc)
 
-        prefix = f"telemetry/year={dt.year}/month={dt.month:02d}/day={dt.day:02d}/hour={dt.hour:02d}/"
+        prefix = (
+            f"telemetry/year={dt.year}/month={dt.month:02d}/"
+            f"day={dt.day:02d}/hour={dt.hour:02d}/"
+        )
         partitions.setdefault(prefix, []).append(p)
 
     written_keys = []
@@ -149,7 +169,9 @@ def store_batch_to_s3(payloads):
 
 
 # ── Dead-Letter Queue Quarantine ───────────────────
-def quarantine_record(record, error_message, sequence_number=None):
+def quarantine_record(
+    record: Dict[str, Any], error_message: str, sequence_number: Optional[str] = None
+) -> str:
     """
     Quarantine corrupt or invalid telemetry record to dead-letter prefix in S3.
     Prevents unrecoverable poison-pill records from stalling Kinesis shard processing.
@@ -186,8 +208,76 @@ def quarantine_record(record, error_message, sequence_number=None):
     return key
 
 
+# ── SNS Anomaly Alerting with Debounce Cooldown ────
+def publish_anomaly_alert(
+    payload: Dict[str, Any], anomalies: List[Dict[str, Any]]
+) -> Optional[str]:
+    """
+    Publish real-time notification to SNS for CRITICAL or HIGH severity anomalies.
+    Applies cooldown deduplication to prevent flooding subscribers during ongoing incidents.
+    """
+    if not ENABLE_SNS_ALERTS or not SNS_ALERT_TOPIC_ARN:
+        return None
+
+    # Filter to high severity anomalies
+    actionable = [a for a in anomalies if a.get("severity") in ("CRITICAL", "HIGH")]
+    if not actionable:
+        return None
+
+    drone_id = payload.get("drone_id", "UNKNOWN")
+    now_time = time.time()
+
+    # Determine which anomalies are outside cooldown period
+    pending = []
+    for anom in actionable:
+        cache_key = f"{drone_id}:{anom.get('code')}"
+        last_sent = _ALERT_COOLDOWN_CACHE.get(cache_key, 0.0)
+        if now_time - last_sent >= ALERT_COOLDOWN_SECONDS:
+            pending.append(anom)
+            _ALERT_COOLDOWN_CACHE[cache_key] = now_time
+
+    if not pending:
+        return None
+
+    subject = f"[UAV ALERT] Flight Anomaly Detected: {drone_id}"
+    message_payload = {
+        "alert": "DRONE_TELEMETRY_ANOMALY",
+        "drone_id": drone_id,
+        "timestamp": payload.get("timestamp"),
+        "location": {
+            "latitude": payload.get("latitude"),
+            "longitude": payload.get("longitude"),
+            "altitude_m": payload.get("altitude_m"),
+        },
+        "flight_mode": payload.get("flight_mode"),
+        "battery_pct": payload.get("battery_pct"),
+        "anomalies": pending,
+    }
+
+    try:
+        response = sns.publish(
+            TopicArn=SNS_ALERT_TOPIC_ARN,
+            Subject=subject[:100],  # SNS Subject max 100 characters
+            Message=json.dumps(message_payload, indent=2),
+        )
+        msg_id = response.get("MessageId")
+        log_json(
+            "INFO",
+            f"Published anomaly alert to SNS for {drone_id}",
+            {"message_id": msg_id, "anomalies_count": len(pending)},
+        )
+        return msg_id
+    except Exception as e:
+        log_json(
+            "ERROR",
+            f"Failed to publish SNS alert: {str(e)}",
+            {"drone_id": drone_id, "error": str(e)},
+        )
+        return None
+
+
 # ── Main handler ──────────────────────────────────
-def lambda_handler(event, context):
+def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     """
     Triggered by Kinesis stream.
     Processes batch of drone telemetry records.
@@ -236,6 +326,7 @@ def lambda_handler(event, context):
                         "anomalies": payload["anomalies"],
                     },
                 )
+                publish_anomaly_alert(payload, payload["anomalies"])
 
             success_count += 1
 
