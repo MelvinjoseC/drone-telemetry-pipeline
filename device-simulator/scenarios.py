@@ -7,6 +7,7 @@ telemetry simulation.
 Provides realistic flight profiles:
 - Perimeter Patrol (surveillance / boundary inspection)
 - Point-to-point Delivery (transit, cargo drop, RTL)
+- Lawnmower Inspection (photogrammetry / solar farm grid)
 - Emergency Return-to-Launch (failsafe response)
 
 Author: Melvin Chacko Jose
@@ -185,4 +186,64 @@ def build_delivery_mission(start_lat: float, start_lon: float) -> List[Waypoint]
         Waypoint(dest_lat, dest_lon, altitude_m=80.0, speed_kmh=40.0),  # Ascend
         Waypoint(start_lat, start_lon, altitude_m=60.0, speed_kmh=50.0),  # RTL
         Waypoint(start_lat, start_lon, altitude_m=0.0, speed_kmh=0.0),  # Touchdown
+    ]
+
+
+def build_inspection_survey(
+    start_lat: float,
+    start_lon: float,
+    rows: int = 3,
+    length_deg: float = 0.003,
+    spacing_deg: float = 0.001,
+    altitude_m: float = 45.0,
+) -> List[Waypoint]:
+    """
+    Build a serpentine / lawnmower photogrammetry survey grid.
+    Commonly used for solar farm, civil infrastructure, and pipeline inspections.
+    """
+    waypoints = [Waypoint(start_lat, start_lon, altitude_m=altitude_m, speed_kmh=20.0)]
+    for r in range(rows):
+        lat_offset = r * spacing_deg
+        if r % 2 == 0:
+            waypoints.append(
+                Waypoint(
+                    start_lat + lat_offset,
+                    start_lon + length_deg,
+                    altitude_m=altitude_m,
+                    speed_kmh=28.0,
+                )
+            )
+        else:
+            waypoints.append(
+                Waypoint(
+                    start_lat + lat_offset,
+                    start_lon,
+                    altitude_m=altitude_m,
+                    speed_kmh=28.0,
+                )
+            )
+    # Final return to base
+    waypoints.append(Waypoint(start_lat, start_lon, altitude_m=10.0, speed_kmh=20.0))
+    waypoints.append(Waypoint(start_lat, start_lon, altitude_m=0.0, speed_kmh=0.0))
+    return waypoints
+
+
+def build_emergency_rtl(
+    current_lat: float,
+    current_lon: float,
+    home_lat: float,
+    home_lon: float,
+    safe_transit_alt: float = 50.0,
+) -> List[Waypoint]:
+    """
+    Build immediate failsafe Return-To-Launch mission.
+    Climbs to clear ground obstacles, transits directly home, and lands.
+    """
+    return [
+        Waypoint(
+            current_lat, current_lon, altitude_m=safe_transit_alt, speed_kmh=15.0
+        ),
+        Waypoint(home_lat, home_lon, altitude_m=safe_transit_alt, speed_kmh=45.0),
+        Waypoint(home_lat, home_lon, altitude_m=15.0, speed_kmh=15.0),
+        Waypoint(home_lat, home_lon, altitude_m=0.0, speed_kmh=0.0),
     ]

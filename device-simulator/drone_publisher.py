@@ -45,6 +45,8 @@ from config import (
 from scenarios import (
     WaypointNavigator,
     build_delivery_mission,
+    build_emergency_rtl,
+    build_inspection_survey,
     build_perimeter_patrol,
 )
 
@@ -62,6 +64,8 @@ class DroneSimulator:
         self.drone_id = drone_id
         self.lat = start_lat
         self.lon = start_lon
+        self.home_lat = start_lat
+        self.home_lon = start_lon
         self.altitude = 0.0  # meters
         self.speed = 0.0  # km/h
         self.heading = 0.0  # degrees
@@ -81,12 +85,26 @@ class DroneSimulator:
             self.navigator = WaypointNavigator(
                 build_delivery_mission(self.lat, self.lon)
             )
+        elif scenario == "inspection":
+            self.navigator = WaypointNavigator(
+                build_inspection_survey(self.lat, self.lon)
+            )
         else:
             self.navigator = None
 
     def update(self) -> dict:
         """Simulate realistic drone flight parameters."""
         self.tick += 1
+
+        # Check automatic Return-To-Launch emergency failsafe
+        if self.battery <= 15.0 and self.flight_mode not in ("RTL", "LANDING", "LANDED"):
+            print(
+                f"\n[FAILSAFE TRIGGERED] [{self.drone_id}] Critical battery ({self.battery:.1f}%). Initiating RTL!\n"
+            )
+            self.flight_mode = "RTL"
+            self.navigator = WaypointNavigator(
+                build_emergency_rtl(self.lat, self.lon, self.home_lat, self.home_lon)
+            )
 
         if self.navigator:
             new_lat, new_lon, new_alt, new_spd, new_hdg, finished = self.navigator.step(
@@ -100,6 +118,8 @@ class DroneSimulator:
 
             if self.altitude <= 0.5 and finished:
                 self.flight_mode = "LANDED"
+            elif self.flight_mode == "RTL":
+                pass  # maintain RTL mode
             elif self.speed > 25.0:
                 self.flight_mode = "AUTO"
             else:
@@ -287,9 +307,9 @@ def parse_args():
     parser.add_argument(
         "--scenario",
         type=str,
-        choices=["default", "patrol", "delivery"],
+        choices=["default", "patrol", "delivery", "inspection"],
         default="default",
-        help="Flight mission profile (default, patrol, delivery)",
+        help="Flight mission profile (default, patrol, delivery, inspection)",
     )
     parser.add_argument(
         "--max-ticks",
