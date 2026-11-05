@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.1.0] — 2026-11-05
+
+### 🚀 Added
+- **Spatial Geofencing Engine & GeoJSON RFC 7946 Export**: Implemented ray-casting point-in-polygon containment (`is_point_in_polygon`) and bounding-box validation in `telemetry_model.py` with zero external dependencies, plus `to_geojson_feature()` for mapping integrations.
+- **Extended Telemetry Kinetics & Thermodynamics**: Added physical metrics for motor core temperature (`motor_temp_c`), vertical climb/descent velocity (`climb_rate_ms`), ambient wind velocity (`wind_speed_kmh`), and geofence tracking.
+- **Expanded Anomaly Detection Rules**: Added real-time evaluation for `GEOFENCE_BREACH`, motor thermal stress (`MOTOR_OVERHEAT`), and uncontrolled freefall / sink rates (`UNCONTROLLED_RAPID_DESCENT`).
+- **Debounced Amazon SNS Incident Alerts**: Added real-time push alerts (`publish_anomaly_alert`) in `lambda_function.py` for CRITICAL and HIGH severity anomalies with configurable in-memory cooldown caching to prevent alert storms.
+- **Partition Manifest Indexing**: Added `write_partition_manifest()` to generate metadata catalogs (`_manifest_*.json`) alongside micro-batches for instantaneous Athena partition discovery without full crawler scans.
+- **Solar Survey Photogrammetry Mission & RTL Failsafe**: Added `build_inspection_survey()` (serpentine lawnmower pattern) and `build_emergency_rtl()` autopilot failsafe in `scenarios.py` and `drone_publisher.py`.
+- **Historical Flight Log Replay CLI**: Created `scripts/flight_replay.py` to replay recorded flight logs (NDJSON / CSV) into Kinesis, LocalStack, or stdout with variable speed multipliers (1x–10x) and dynamic timestamp re-stamping.
+- **Sliding Stream Window Aggregator**: Created `lambda/stream_aggregator.py` computing rolling flight statistics (Haversine trajectory distance, average/max speed, altitude envelope, and battery consumption rate).
+- **S3 Data Lake Partition Compactor**: Created `scripts/compact_partitions.py` to identify fragmented small JSON files in S3 data lake partitions and consolidate them into compact NDJSON batch blocks.
+- **Mission Operations Web HUD**: Added zero-dependency responsive dark-mode dashboard in `dashboard/index.html` (Leaflet.js + Tailwind CSS) featuring live GPS marker tracking, geofence highlighting, flight gauges, and real-time safety incident feed.
+- **Expanded Unit Test Suite**: Added `tests/test_geofence.py`, `tests/test_stream_aggregator.py`, and `tests/test_flight_replay.py`, bringing total test suite to 39 passing tests.
+
+### 🛡️ Security & IaC
+- **KMS Customer-Managed Key (CMK) Encryption**: Provisioned configurable KMS key (`aws_kms_key.telemetry_cmk`) with 365-day automated rotation and KMS alias for envelope encryption across S3 and Kinesis.
+- **Terraform Alerting & Shard Backlog Alarm**: Added `aws_sns_topic` publishing IAM policies for Lambda and provisioned CloudWatch `kinesis_iterator_age_alarm` for detecting consumer processing backlog.
+- **Bandit AST Security Scanner**: Integrated Bandit static application security scanner (`bandit -ll`) into `.github/workflows/ci.yml`.
+
+---
+
 ## [2.0.0] — 2026-09-24
 
 ### 🚀 Added
