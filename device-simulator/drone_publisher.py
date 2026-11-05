@@ -5,7 +5,8 @@ Simulates single drone or drone fleet in flight and
 publishes live telemetry data to AWS IoT Core via MQTT.
 
 Simulated data: GPS position, altitude, speed,
-                heading, battery %, flight mode
+                heading, battery %, flight mode,
+                motor temperature, climb rate, wind speed
 
 Run on: Raspberry Pi, Docker, or any Python machine
 Author: Melvin Chacko Jose
@@ -68,6 +69,9 @@ class DroneSimulator:
         self.flight_mode = "TAKEOFF"
         self.tick = tick_offset
         self.scenario = scenario
+        self.motor_temp = 32.0  # Celsius
+        self.prev_altitude = 0.0
+        self.wind_speed = 12.0  # km/h
 
         if scenario == "patrol":
             self.navigator = WaypointNavigator(
@@ -140,9 +144,21 @@ class DroneSimulator:
                 self.flight_mode = "TAKEOFF"
                 print(f"\n[CYCLE] [{self.drone_id}] New flight cycle started!\n")
 
-        # ── Battery drain ─────────────────────────
+        # ── Thermodynamics & Wind Vector Physics ───────
+        climb_rate_ms = (self.altitude - self.prev_altitude) / 2.0
+        self.prev_altitude = self.altitude
+
+        # Subtle wind gust variation
+        self.wind_speed = max(0.0, 12.0 + random.uniform(-3.0, 4.0))
+
+        # Motor temperature converges with workload (speed + vertical climb)
+        target_temp = 35.0 + (self.speed / 100.0) * 30.0 + max(0.0, climb_rate_ms) * 3.0
+        self.motor_temp += (target_temp - self.motor_temp) * 0.15
+
+        # ── Battery drain (adjusted for aerodynamic workload)
         if self.flight_mode != "TAKEOFF":
-            self.battery = max(self.battery - 0.3, 0.0)
+            drain = 0.3 + (max(0.0, climb_rate_ms) * 0.04) + (self.speed / 200.0 * 0.05)
+            self.battery = max(self.battery - drain, 0.0)
 
         return {
             "drone_id": self.drone_id,
@@ -157,6 +173,9 @@ class DroneSimulator:
             "battery_pct": round(self.battery, 1),
             "flight_mode": self.flight_mode,
             "status": "flying" if self.altitude > 0 else "grounded",
+            "motor_temp_c": round(self.motor_temp, 1),
+            "climb_rate_ms": round(climb_rate_ms, 2),
+            "wind_speed_kmh": round(self.wind_speed, 1),
         }
 
 
