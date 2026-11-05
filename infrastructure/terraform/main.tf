@@ -205,10 +205,32 @@ resource "aws_iam_role_policy_attachment" "lambda_basic" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
+# SNS Alert Publishing Policy for Lambda
+resource "aws_iam_policy" "lambda_sns_policy" {
+  name        = "drone-lambda-sns-publish-policy"
+  description = "Allows Lambda to dispatch critical anomaly incidents to SNS"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["sns:Publish"]
+        Resource = aws_sns_topic.pipeline_alerts.arn
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_sns" {
+  role       = aws_iam_role.lambda_role.name
+  policy_arn = aws_iam_policy.lambda_sns_policy.arn
+}
+
 # ── AWS Lambda (Processor Function) ──────────────
 data "archive_file" "lambda_zip" {
   type        = "zip"
-  source_file = "${path.module}/../../lambda/lambda_function.py"
+  source_dir  = "${path.module}/../../lambda"
   output_path = "${path.module}/lambda_function.zip"
 }
 
@@ -234,7 +256,11 @@ resource "aws_lambda_function" "telemetry_processor" {
 
   environment {
     variables = {
-      S3_BUCKET = aws_s3_bucket.telemetry.id
+      S3_BUCKET           = aws_s3_bucket.telemetry.id
+      SNS_ALERT_TOPIC_ARN = aws_sns_topic.pipeline_alerts.arn
+      ENABLE_SNS_ALERTS   = "true"
+      AGGREGATION_MODE    = "RECORD"
+      ENABLE_QUARANTINE   = "true"
     }
   }
 
@@ -397,6 +423,30 @@ resource "aws_cloudwatch_metric_alarm" "kinesis_throttles_alarm" {
   statistic           = "Sum"
   threshold           = 0
   alarm_description   = "This alarm fires if the Kinesis telemetry stream read throughput is exceeded."
+  alarm_actions       = [aws_sns_topic.pipeline_alerts.arn]
+
+  dimensions = {
+    StreamName = aws_kinesis_stream.telemetry_stream.name
+  }
+
+  tags = {
+    Environment = var.environment
+    ManagedBy   = "Terraform"
+    Project     = "Drone-Telemetry"
+  }
+}
+
+# Kinesis Consumer Lag Alarm (IteratorAge)
+resource "aws_cloudwatch_metric_alarm" "kinesis_iterator_age_alarm" {
+  alarm_name          = "drone-kinesis-iterator-age-alarm"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "GetRecords.IteratorAgeMilliseconds"
+  namespace           = "AWS/Kinesis"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 60000 # 60 seconds of processing backlog
+  alarm_description   = "This alarm fires if Lambda stream processing lags behind Kinesis ingestion."
   alarm_actions       = [aws_sns_topic.pipeline_alerts.arn]
 
   dimensions = {
