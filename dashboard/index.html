@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drone Telemetry Pipeline — Mission Operations Console</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    .font-mono-num { font-variant-numeric: tabular-nums; }
+    #map { height: 480px; width: 100%; z-index: 10; border-radius: 0.5rem; }
+    .radar-pulse {
+      animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: .5; transform: scale(1.15); }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-900/60 backdrop-blur sticky top-0 z-50 px-6 py-4">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-3 h-3 rounded-full bg-emerald-500 radar-pulse"></div>
+        <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+          <span>🚁 Drone Telemetry Pipeline</span>
+          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-sky-950 text-sky-400 border border-sky-800">v2.1.0</span>
+        </h1>
+      </div>
+      <div class="flex items-center gap-4 text-xs font-mono">
+        <div class="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5">
+          <span class="text-slate-400">CALLSIGN:</span>
+          <span class="font-bold text-amber-400" id="stat-drone-id">DRONE-001</span>
+        </div>
+        <div class="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5">
+          <span class="text-slate-400">STREAM STATUS:</span>
+          <span class="text-emerald-400 font-bold flex items-center gap-1" id="stat-connection">
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span> LIVE SIMULATING
+          </span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Grid -->
+  <main class="max-w-7xl mx-auto p-6 space-y-6">
+    <!-- Quick HUD Gauges -->
+    <section class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 font-mono">
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Altitude (AGL)</div>
+        <div class="text-2xl font-bold text-white font-mono-num flex items-baseline gap-1">
+          <span id="hud-altitude">0.0</span> <span class="text-xs font-normal text-slate-400">m</span>
+        </div>
+        <div class="mt-2 text-xs text-slate-500 flex justify-between">
+          <span>Ceiling: 120m</span>
+          <span id="hud-alt-status" class="text-emerald-400">SAFE</span>
+        </div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Ground Speed</div>
+        <div class="text-2xl font-bold text-sky-400 font-mono-num flex items-baseline gap-1">
+          <span id="hud-speed">0.0</span> <span class="text-xs font-normal text-slate-400">km/h</span>
+        </div>
+        <div class="mt-2 text-xs text-slate-500 flex justify-between">
+          <span>Limit: 100km/h</span>
+          <span id="hud-speed-status" class="text-emerald-400">NOMINAL</span>
+        </div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Battery State</div>
+        <div class="text-2xl font-bold font-mono-num flex items-baseline gap-1" id="hud-battery-box">
+          <span id="hud-battery">100.0</span> <span class="text-xs font-normal text-slate-400">%</span>
+        </div>
+        <div class="w-full bg-slate-800 rounded-full h-1.5 mt-3 overflow-hidden">
+          <div id="hud-battery-bar" class="bg-emerald-500 h-1.5 transition-all duration-300" style="width: 100%"></div>
+        </div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Motor Temp</div>
+        <div class="text-2xl font-bold text-amber-300 font-mono-num flex items-baseline gap-1">
+          <span id="hud-temp">32.0</span> <span class="text-xs font-normal text-slate-400">°C</span>
+        </div>
+        <div class="mt-2 text-xs text-slate-500 flex justify-between">
+          <span>Limit: 85°C</span>
+          <span id="hud-temp-status" class="text-emerald-400">NORMAL</span>
+        </div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Flight Mode</div>
+        <div class="text-xl font-bold text-emerald-400 uppercase mt-1" id="hud-mode">TAKEOFF</div>
+        <div class="mt-2 text-xs text-slate-500">Autonomous FMS</div>
+      </div>
+
+      <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs text-slate-400 uppercase tracking-wider mb-1">Wind & Heading</div>
+        <div class="text-xl font-bold text-purple-300 font-mono-num mt-1 flex items-baseline gap-1">
+          <span id="hud-heading">0</span>° / <span id="hud-wind">12</span> <span class="text-xs font-normal text-slate-400">km/h</span>
+        </div>
+        <div class="mt-2 text-xs text-slate-500">Dynamic Aerodynamics</div>
+      </div>
+    </section>
+
+    <!-- Map & Controls Split -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Interactive Map (2 cols) -->
+      <div class="lg:col-span-2 bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-col">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+            <span>🗺️ Spatial Tracking & Geofence Corridor</span>
+          </h2>
+          <div class="flex items-center gap-3 text-xs font-mono">
+            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded border border-emerald-500 bg-emerald-500/20"></span> Geofence Area</span>
+            <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-sky-400"></span> Flight Trail</span>
+          </div>
+        </div>
+        <div id="map" class="shadow-inner border border-slate-800"></div>
+        <div class="mt-3 flex items-center justify-between text-xs font-mono text-slate-400">
+          <div>LAT: <span id="lbl-lat" class="text-slate-200">10.850500</span>, LON: <span id="lbl-lon" class="text-slate-200">76.271100</span></div>
+          <div id="geofence-status" class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">INSIDE GEOFENCE</div>
+        </div>
+      </div>
+
+      <!-- Controls & Live Events (1 col) -->
+      <div class="space-y-6">
+        <!-- Simulator Controls -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-5">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-4">Simulation Controls</h3>
+          <div class="grid grid-cols-2 gap-3 mb-4">
+            <button id="btn-toggle" class="bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2 px-3 rounded-lg text-sm transition">
+              Pause Stream
+            </button>
+            <button id="btn-reset" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium py-2 px-3 rounded-lg text-sm transition border border-slate-700">
+              Reset Mission
+            </button>
+          </div>
+          <label class="block text-xs text-slate-400 mb-1">Flight Scenario:</label>
+          <select id="sel-scenario" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-sky-500">
+            <option value="patrol">Perimeter Patrol Mission</option>
+            <option value="delivery">Point-to-Point Delivery</option>
+            <option value="inspection">Solar Survey Lawnmower Grid</option>
+            <option value="failsafe">Forced Low Battery / RTL Failsafe</option>
+          </select>
+        </div>
+
+        <!-- Anomaly Incident Stream -->
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col h-72">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Safety & Incident Feed</h3>
+            <span class="text-xs font-mono text-slate-500" id="incident-count">0 incidents</span>
+          </div>
+          <div id="incident-stream" class="flex-1 overflow-y-auto space-y-2 text-xs font-mono pr-1">
+            <div class="text-slate-500 text-center py-8">No active safety violations detected. Normal flight operations.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // Initial Coordinates
+    const START_LAT = 10.8505;
+    const START_LON = 76.2711;
+
+    // Initialize Leaflet Map
+    const map = L.map('map').setView([START_LAT + 0.002, START_LON + 0.002], 15);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap contributors & CARTO',
+      maxZoom: 19
+    }).addTo(map);
+
+    // Geofence Boundary Polygon
+    const geofenceCoords = [
+      [START_LAT - 0.002, START_LON - 0.002],
+      [START_LAT + 0.010, START_LON - 0.002],
+      [START_LAT + 0.010, START_LON + 0.010],
+      [START_LAT - 0.002, START_LON + 0.010]
+    ];
+    const geofencePolygon = L.polygon(geofenceCoords, {
+      color: '#10b981',
+      fillColor: '#10b981',
+      fillOpacity: 0.12,
+      weight: 2,
+      dashArray: '4, 4'
+    }).addTo(map);
+
+    // Drone Marker & Trail
+    const droneIcon = L.divIcon({
+      html: '<div class="w-5 h-5 bg-sky-500 border-2 border-white rounded-full shadow-lg flex items-center justify-center text-xs">🚁</div>',
+      className: '',
+      iconSize: [20, 20],
+      iconAnchor: [10, 10]
+    });
+    const droneMarker = L.marker([START_LAT, START_LON], { icon: droneIcon }).addTo(map);
+    const flightPath = L.polyline([], { color: '#38bdf8', weight: 3, opacity: 0.8 }).addTo(map);
+
+    // Telemetry Simulation State
+    let isRunning = true;
+    let tick = 0;
+    let lat = START_LAT;
+    let lon = START_LON;
+    let alt = 0;
+    let spd = 0;
+    let bat = 100.0;
+    let heading = 0;
+    let motorTemp = 32.0;
+    let mode = 'TAKEOFF';
+    let incidents = [];
+
+    function updateSimulation() {
+      if (!isRunning) return;
+      tick++;
+
+      const scenario = document.getElementById('sel-scenario').value;
+
+      // Realistic flight kinetics
+      if (scenario === 'failsafe') {
+        bat = Math.max(12.0, bat - 5.0);
+        if (bat <= 15.0) {
+          mode = 'RTL';
+          alt = 40.0;
+          spd = 35.0;
+          lat += (START_LAT - lat) * 0.1;
+          lon += (START_LON - lon) * 0.1;
+          recordIncident('CRITICAL_BATTERY', 'Battery level critical (12%). Emergency RTL initiated!', 'CRITICAL');
+        }
+      } else {
+        if (tick <= 5) {
+          mode = 'TAKEOFF';
+          alt = Math.min(alt + 15, 60);
+          spd = Math.min(spd + 6, 25);
+        } else if (tick <= 50) {
+          mode = 'AUTO';
+          heading = (tick * 12) % 360;
+          const rad = (heading * Math.PI) / 180;
+          lat += Math.cos(rad) * 0.00015;
+          lon += Math.sin(rad) * 0.00015;
+          alt = 60 + Math.sin(tick * 0.5) * 5;
+          spd = 42 + Math.cos(tick * 0.5) * 4;
+        } else if (tick <= 60) {
+          mode = 'LANDING';
+          alt = Math.max(0, alt - 10);
+          spd = Math.max(0, spd - 5);
+        } else {
+          tick = 0;
+          bat = 100.0;
+          lat = START_LAT;
+          lon = START_LON;
+          alt = 0;
+          spd = 0;
+          flightPath.setLatLngs([]);
+        }
+        bat = Math.max(0, bat - 0.25);
+      }
+
+      motorTemp = 32.0 + (spd / 100.0) * 28.0;
+
+      // Update Map elements
+      const newPos = [lat, lon];
+      droneMarker.setLatLng(newPos);
+      flightPath.addLatLng(newPos);
+
+      // Check geofence containment
+      const inBounds = lat >= START_LAT - 0.002 && lat <= START_LAT + 0.010 &&
+                       lon >= START_LON - 0.002 && lon <= START_LON + 0.010;
+      const geoStatusEl = document.getElementById('geofence-status');
+      if (!inBounds) {
+        geoStatusEl.textContent = 'GEOFENCE BREACH';
+        geoStatusEl.className = 'px-2 py-0.5 rounded bg-red-950 text-red-400 border border-red-800 font-bold';
+        recordIncident('GEOFENCE_BREACH', `Drone breached boundary at ${lat.toFixed(5)}, ${lon.toFixed(5)}`, 'HIGH');
+      } else {
+        geoStatusEl.textContent = 'INSIDE GEOFENCE';
+        geoStatusEl.className = 'px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800';
+      }
+
+      // Update HUD elements
+      document.getElementById('hud-altitude').textContent = alt.toFixed(1);
+      document.getElementById('hud-speed').textContent = spd.toFixed(1);
+      document.getElementById('hud-battery').textContent = bat.toFixed(1);
+      document.getElementById('hud-battery-bar').style.width = `${bat}%`;
+      document.getElementById('hud-temp').textContent = motorTemp.toFixed(1);
+      document.getElementById('hud-mode').textContent = mode;
+      document.getElementById('hud-heading').textContent = Math.round(heading);
+      document.getElementById('lbl-lat').textContent = lat.toFixed(6);
+      document.getElementById('lbl-lon').textContent = lon.toFixed(6);
+
+      // Dynamic battery color
+      const batBar = document.getElementById('hud-battery-bar');
+      if (bat <= 15) {
+        batBar.className = 'bg-red-500 h-1.5 transition-all duration-300';
+      } else if (bat <= 25) {
+        batBar.className = 'bg-amber-500 h-1.5 transition-all duration-300';
+      } else {
+        batBar.className = 'bg-emerald-500 h-1.5 transition-all duration-300';
+      }
+    }
+
+    function recordIncident(code, msg, severity) {
+      if (incidents.some(i => i.code === code && tick - i.tick < 10)) return;
+      incidents.unshift({ code, msg, severity, tick, time: new Date().toLocaleTimeString() });
+      if (incidents.length > 20) incidents.pop();
+
+      const feed = document.getElementById('incident-stream');
+      document.getElementById('incident-count').textContent = `${incidents.length} events`;
+      feed.innerHTML = incidents.map(item => `
+        <div class="p-2.5 rounded border ${item.severity === 'CRITICAL' ? 'bg-red-950/40 border-red-800/80 text-red-200' : 'bg-amber-950/40 border-amber-800/80 text-amber-200'}">
+          <div class="flex items-center justify-between text-[10px] mb-1">
+            <span class="font-bold tracking-wider">${item.code}</span>
+            <span class="text-slate-400">${item.time}</span>
+          </div>
+          <div class="text-[11px] leading-tight">${item.msg}</div>
+        </div>
+      `).join('');
+    }
+
+    document.getElementById('btn-toggle').addEventListener('click', () => {
+      isRunning = !isRunning;
+      document.getElementById('btn-toggle').textContent = isRunning ? 'Pause Stream' : 'Resume Stream';
+      document.getElementById('btn-toggle').className = isRunning
+        ? 'bg-emerald-600 hover:bg-emerald-500 text-white font-medium py-2 px-3 rounded-lg text-sm transition'
+        : 'bg-amber-600 hover:bg-amber-500 text-white font-medium py-2 px-3 rounded-lg text-sm transition';
+    });
+
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      tick = 0;
+      bat = 100.0;
+      lat = START_LAT;
+      lon = START_LON;
+      alt = 0;
+      spd = 0;
+      incidents = [];
+      document.getElementById('incident-stream').innerHTML = '<div class="text-slate-500 text-center py-8">No active safety violations detected. Normal flight operations.</div>';
+      document.getElementById('incident-count').textContent = '0 incidents';
+      flightPath.setLatLngs([]);
+    });
+
+    setInterval(updateSimulation, 1500);
+  </script>
+</body>
+</html>
