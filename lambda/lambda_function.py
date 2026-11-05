@@ -4,7 +4,8 @@ lambda_function.py
 AWS Lambda triggered by Kinesis Data Stream.
 Processes drone telemetry records, detects anomalies,
 publishes SNS alerts for critical safety violations,
-and stores telemetry to S3 partitioned data lake.
+and stores telemetry to S3 partitioned data lake with
+partition manifest cataloging.
 
 Trigger : Kinesis Data Stream (DroneDataStream)
 Output  : S3 bucket (drone-telemetry-data)
@@ -57,6 +58,9 @@ ENABLE_QUARANTINE = os.environ.get("ENABLE_QUARANTINE", "true").lower() in (
     "yes",
 )
 AGGREGATION_MODE = os.environ.get("AGGREGATION_MODE", "RECORD").upper()
+ENABLE_PARTITION_MANIFEST = os.environ.get(
+    "ENABLE_PARTITION_MANIFEST", "false"
+).lower() in ("true", "1", "yes")
 
 SNS_ALERT_TOPIC_ARN = os.environ.get("SNS_ALERT_TOPIC_ARN", "")
 ENABLE_SNS_ALERTS = os.environ.get("ENABLE_SNS_ALERTS", "true").lower() in (
@@ -128,6 +132,39 @@ def store_to_s3(payload: Dict[str, Any]) -> str:
     return key
 
 
+def write_partition_manifest(
+    prefix: str, batch_key: str, group: List[Dict[str, Any]]
+) -> str:
+    """
+    Generate an S3 partition manifest cataloging batch contents, timestamp bounds,
+    and schema version for optimized analytics queries.
+    """
+    timestamps = [g["timestamp"] for g in group if "timestamp" in g]
+    drones = list({g["drone_id"] for g in group if "drone_id" in g})
+    anomaly_total = sum(1 for g in group if g.get("has_anomaly"))
+
+    manifest = {
+        "manifest_version": "1.0.0",
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "partition_prefix": prefix,
+        "batch_file": batch_key,
+        "record_count": len(group),
+        "unique_drones": drones,
+        "min_timestamp": min(timestamps) if timestamps else None,
+        "max_timestamp": max(timestamps) if timestamps else None,
+        "anomaly_records": anomaly_total,
+    }
+
+    manifest_key = f"{prefix}_manifest_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    s3.put_object(
+        Bucket=S3_BUCKET,
+        Key=manifest_key,
+        Body=json.dumps(manifest, indent=2),
+        ContentType="application/json",
+    )
+    return manifest_key
+
+
 def store_batch_to_s3(payloads: List[Dict[str, Any]]) -> List[str]:
     """
     Micro-batch write: Aggregate multiple telemetry payloads into partition-aligned
@@ -164,6 +201,16 @@ def store_batch_to_s3(payloads: List[Dict[str, Any]]) -> List[str]:
             ContentType="application/x-ndjson",
         )
         written_keys.append(key)
+
+        if ENABLE_PARTITION_MANIFEST:
+            try:
+                write_partition_manifest(prefix, key, group)
+            except Exception as m_err:
+                log_json(
+                    "WARN",
+                    f"Failed to write partition manifest: {m_err}",
+                    {"error": str(m_err), "prefix": prefix},
+                )
 
     return written_keys
 
