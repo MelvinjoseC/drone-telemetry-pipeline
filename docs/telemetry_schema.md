@@ -1,10 +1,10 @@
 # 📡 Drone Telemetry Data Schema & Protocol Specification
 
-This document details the telemetry packet structure, validation rules, anomaly definitions, and dead-letter queue storage format for the **Drone Telemetry Data Pipeline**.
+This document details the telemetry packet structure, validation rules, anomaly definitions, spatial geofencing formats, and dead-letter queue storage format for the **Drone Telemetry Data Pipeline**.
 
 ---
 
-## 1. Telemetry Payload Schema (`version: 1.0.0`)
+## 1. Telemetry Payload Schema (`version: 1.1.0`)
 
 Incoming telemetry packets are transmitted over MQTT as UTF-8 encoded JSON payloads.
 
@@ -22,7 +22,11 @@ Incoming telemetry packets are transmitted over MQTT as UTF-8 encoded JSON paylo
 | `battery_pct` | `float` | **Yes** | `[0.0, 100.0]` | Current battery state of charge (SoC). |
 | `flight_mode` | `string` | No | `TAKEOFF`, `AUTO`, `LANDING`, `HOVER`, `RTL`, `MANUAL`, `EMERGENCY` | Autopilot flight control mode. |
 | `status` | `string` | No | `flying`, `grounded`, `emergency` | High-level operational status. |
-| `schema_version` | `string` | Auto | `1.0.0` | Semantic version of telemetry schema. |
+| `motor_temp_c` | `float` | No | `[-40.0, 150.0]` | Motor coil temperature in Celsius. |
+| `climb_rate_ms` | `float` | No | `[-50.0, 50.0]` | Vertical climb/descent velocity in meters/sec. |
+| `wind_speed_kmh`| `float` | No | `[0.0, 200.0]` | Local ambient wind gust velocity. |
+| `geofence_id` | `string` | No | string | Authorized geofence corridor identifier. |
+| `schema_version`| `string` | Auto | `1.0.0` | Semantic version of telemetry schema. |
 | `processed_at` | `string` | Auto | ISO-8601 UTC | Ingestion timestamp added by AWS Lambda processor. |
 | `source` | `string` | Auto | `kinesis-lambda-pipeline` | Ingestion pipeline source provenance. |
 | `has_anomaly` | `boolean` | Auto | `true` / `false` | Flag indicating whether flight limits were violated. |
@@ -44,6 +48,9 @@ Incoming telemetry packets are transmitted over MQTT as UTF-8 encoded JSON paylo
   "battery_pct": 78.5,
   "flight_mode": "AUTO",
   "status": "flying",
+  "motor_temp_c": 44.8,
+  "climb_rate_ms": 1.25,
+  "wind_speed_kmh": 14.1,
   "schema_version": "1.0.0",
   "processed_at": "2024-01-15T10:30:01.215Z",
   "source": "kinesis-lambda-pipeline",
@@ -56,32 +63,39 @@ Incoming telemetry packets are transmitted over MQTT as UTF-8 encoded JSON paylo
 
 ## 3. Real-Time Flight Anomalies
 
-The Lambda stream processor continuously tests incoming records against regulatory flight limits and safety thresholds:
+The Lambda stream processor continuously evaluates incoming records against regulatory flight limits and safety thresholds:
 
 | Anomaly Code | Severity | Trigger Threshold | Recommended Action |
 |---|---|---|---|
-| `ALTITUDE_CEILING_BREACH` | `HIGH` | `altitude_m > 120.0` | Alert operator; execute immediate descent to legal ceiling. |
-| `OVERSPEED_CONDITION` | `MEDIUM` | `speed_kmh > 100.0` | Throttle motors back to cruise velocity. |
-| `LOW_BATTERY_WARNING` | `WARNING` | `battery_pct <= 25.0` | Notify ground station; prepare landing coordinates. |
-| `CRITICAL_BATTERY` | `CRITICAL` | `battery_pct <= 15.0` | Trigger automated Return-To-Launch (RTL). |
-| `EMERGENCY_STATE_ACTIVE` | `CRITICAL` | `flight_mode == 'EMERGENCY'` | Broadcast emergency telemetry; initiate failsafe landing. |
+| `ALTITUDE_CEILING_BREACH` | **HIGH** | `altitude_m > 120.0m` (FAA / DGCA ceiling) | Automated descent to authorized altitude ceiling. |
+| `OVERSPEED_CONDITION` | **MEDIUM** | `speed_kmh > 100.0 km/h` | Aerodynamic airbrake or engine throttle reduction. |
+| `LOW_BATTERY_WARNING` | **WARNING** | `battery_pct <= 25.0%` | Alert pilot / telemetry operator to prepare for landing. |
+| `CRITICAL_BATTERY` | **CRITICAL** | `battery_pct <= 15.0%` | Autopilot engages emergency Return-To-Launch (RTL). |
+| `MOTOR_OVERHEAT` | **HIGH / CRITICAL** | `motor_temp_c > 85.0°C` | Throttle back motors or transition to hover cooling. |
+| `UNCONTROLLED_RAPID_DESCENT` | **HIGH** | `climb_rate_ms < -8.0 m/s` (outside landing) | Deploy parachute recovery or increase vertical thrust. |
+| `GEOFENCE_BREACH` | **CRITICAL** | Coordinates outside corridor polygon/bounding box | Trigger failsafe RTL return into authorized air corridor. |
+| `EMERGENCY_STATE_ACTIVE` | **CRITICAL** | `flight_mode == 'EMERGENCY'` | Immediate alert broadcast to air traffic control (ATC). |
 
 ---
 
-## 4. Dead-Letter Queue (DLQ) Quarantine Schema
+## 4. GeoJSON Feature Format (RFC 7946)
 
-When a payload cannot be parsed or violates structural validation constraints, it is quarantined to S3 rather than stalling the Kinesis shard:
-
-- **S3 Prefix**: `dead-letter/year=YYYY/month=MM/day=DD/dlq_{timestamp}_{sequence}.json`
-
-### Quarantine Record Format
+Using `to_geojson_feature(record)`, telemetry records can be transformed into standard GeoJSON Point features for direct GIS, Leaflet, or Mapbox mapping:
 
 ```json
 {
-  "quarantined_at": "2024-01-15T10:30:02.100Z",
-  "error": "Missing required field: 'battery_pct' in payload",
-  "sequence_number": "4954511000000000000001",
-  "approximate_arrival_timestamp": 1705314601.5,
-  "raw_payload_preview": "{\"drone_id\": \"DRONE-001\", \"latitude\": 10.85}"
+  "type": "Feature",
+  "geometry": {
+    "type": "Point",
+    "coordinates": [76.2711, 10.8505, 85.5]
+  },
+  "properties": {
+    "drone_id": "DRONE-001",
+    "timestamp": "2024-01-15T10:30:00Z",
+    "speed_kmh": 45.2,
+    "battery_pct": 78.5,
+    "flight_mode": "AUTO",
+    "motor_temp_c": 44.8
+  }
 }
 ```

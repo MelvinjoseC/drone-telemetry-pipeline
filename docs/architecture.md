@@ -1,6 +1,6 @@
 # 📐 Architecture — Drone Telemetry Pipeline
 
-A resilient, scalable, and production-grade IoT telemetry pipeline streaming live drone data to AWS Cloud for real-time analytics, automated anomaly detection, and long-term storage in a Hive-partitioned S3 data lake.
+A resilient, scalable, and production-grade IoT telemetry pipeline streaming live drone data to AWS Cloud for real-time analytics, automated anomaly detection, geofence compliance, and long-term storage in a Hive-partitioned S3 data lake.
 
 ---
 
@@ -8,11 +8,13 @@ A resilient, scalable, and production-grade IoT telemetry pipeline streaming liv
 
 ```
 ┌──────────────────────────────────────┐
-│  Drone Fleet Simulator               │
+│  Drone Fleet Simulator & Replay CLI  │
 │  (Docker / LocalStack / Python)      │
 │  • Multi-drone concurrent fleet      │
 │  • Waypoint navigation (Patrol/Drop) │
-│  • Realistic aerodynamics & battery  │
+│  • Serpentine solar survey grid      │
+│  • Thermodynamic motor & wind physics│
+│  • Emergency Return-to-Launch (RTL)  │
 └──────────────────┬───────────────────┘
                    │ MQTT over TLS (Port 8883)
                    │ Mutual TLS (X.509 Device Certificates)
@@ -35,10 +37,13 @@ A resilient, scalable, and production-grade IoT telemetry pipeline streaming liv
                    │ Supports ReportBatchItemFailures
                    ▼
 ┌────────────────────────────────────────────────────────┐
-│  AWS Lambda (Telemetry Processor)                      │
+│  AWS Lambda (Telemetry Processor & Analytics)          │
 │  • Strict schema & boundary validation                 │
-│  • Real-time anomaly detection (Ceiling, Speed, Power) │
-│  • Micro-batching & NDJSON aggregation support         │
+│  • Ray-casting spatial geofence containment            │
+│  • Real-time anomaly detection (Ceiling, Speed, Temp)  │
+│  • Micro-batching & NDJSON partition manifests         │
+│  • Rolling stream aggregation & Haversine metrics      │
+│  • Debounced SNS emergency incident alerts             │
 │  • Structured JSON logs with CloudWatch Insights       │
 └────────────┬─────────────────────────────┬─────────────┘
              │                             │
@@ -46,21 +51,23 @@ A resilient, scalable, and production-grade IoT telemetry pipeline streaming liv
              ▼                             ▼
 ┌───────────────────────────────┐ ┌───────────────────────────────┐
 │  S3 Telemetry Data Lake       │ │  S3 Dead-Letter Quarantine    │
-│  • SSE-AES256 Encryption      │ │  Prefix: dead-letter/year=... │
+│  • SSE-AES256 / SSE-KMS CMK   │ │  Prefix: dead-letter/year=... │
 │  • Hive Partitioning:         │ │  • Prevents shard retries     │
 │    telemetry/year=YYYY/...    │ │  • Enables root-cause audit   │
-│  • 30d Glacier / 90d Expiry   │ └───────────────────────────────┘
+│  • Partition Manifest Indices │ └───────────────────────────────┘
+│  • Automated S3 Compactor CLI │
+│  • 30d Glacier / 90d Expiry   │
 │  • Server Access Logging      │
 └────────────┬──────────────────┘
              │
-             ├────────────────────────────────┐
-             ▼                                ▼
-┌───────────────────────────────┐ ┌───────────────────────────────┐
-│  AWS Glue Data Catalog        │ │  CloudWatch & SNS Alerts      │
-│  • Database: drone_telemetry  │ │  • CloudWatch Metric Alarms   │
-│  • Table: telemetry_records   │ │  • Operational Dashboard      │
-│  • Partition Projection       │ │  • Real-time SNS Alerts Topic │
-└────────────┬──────────────────┘ └───────────────────────────────┘
+             ├────────────────────────────────┬───────────────────────────────┐
+             ▼                                ▼                               ▼
+┌───────────────────────────────┐ ┌───────────────────────────────┐ ┌───────────────────────────────┐
+│  AWS Glue Data Catalog        │ │  CloudWatch & SNS Alerts      │ │  Interactive Mission Web HUD │
+│  • Database: drone_telemetry  │ │  • CloudWatch Metric Alarms   │ │  • Leaflet dark map tracking  │
+│  • Table: telemetry_records   │ │  • Consumer Lag (IteratorAge) │ │  • Live flight gauges (HUD)  │
+│  • Partition Projection       │ │  • Real-time SNS Alerts Topic │ │  • Geofence corridor status   │
+└────────────┬──────────────────┘ └───────────────────────────────┘ └───────────────────────────────┘
              │
              ▼
 ┌───────────────────────────────┐
@@ -86,10 +93,14 @@ A resilient, scalable, and production-grade IoT telemetry pipeline streaming liv
 
 Unparseable packets or out-of-range payloads are intercepted by `quarantine_record()` and immediately stored in `s3://${BUCKET}/dead-letter/` with full debug context. The Lambda returns clean batch item IDs to Kinesis, preventing poison records from stalling shard consumer throughput.
 
-### Hive-Compatible Partition Projection
+### Hive-Compatible Partition Projection & Micro-Batch Manifests
 
 Using S3 key formatting:
 ```
-telemetry/year=YYYY/month=MM/day=DD/hour=HH/drone_id_timestamp.json
+telemetry/year=YYYY/month=MM/day=DD/hour=HH/batch_YYYYMMDDTHHMMSSZ_N_records.ndjson
 ```
-Coupled with AWS Glue Partition Projection, Amazon Athena avoids costly S3 metadata crawls (`MSCK REPAIR TABLE`), executing queries across millions of records in milliseconds.
+Coupled with AWS Glue Partition Projection and partition `_manifest_*.json` metadata headers, Amazon Athena queries execute in milliseconds with zero partition crawler overhead.
+
+### Spatial Geofencing with Ray-Casting Containment
+
+Boundary validation utilizes the Jordan curve theorem (even-odd rule) ray-casting algorithm directly within the validation model (`telemetry_model.py`), evaluating polygonal geofences and bounding-box corridors with zero external C-dependencies.
