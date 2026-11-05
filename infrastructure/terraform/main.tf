@@ -20,6 +20,26 @@ provider "aws" {
   region = var.aws_region
 }
 
+# ── AWS KMS Customer-Managed Key (CMK) ───────────
+resource "aws_kms_key" "telemetry_cmk" {
+  count                   = var.enable_kms_encryption ? 1 : 0
+  description             = "KMS CMK for encrypting drone telemetry data lake and stream"
+  deletion_window_in_days = 30
+  enable_key_rotation     = true
+
+  tags = {
+    Environment = var.environment
+    ManagedBy   = "Terraform"
+    Project     = "Drone-Telemetry"
+  }
+}
+
+resource "aws_kms_alias" "telemetry_cmk_alias" {
+  count         = var.enable_kms_encryption ? 1 : 0
+  name          = "alias/drone-telemetry-key-${var.environment}"
+  target_key_id = aws_kms_key.telemetry_cmk[0].key_id
+}
+
 # ── S3 Bucket (Data Lake Storage) ────────────────
 resource "aws_s3_bucket" "telemetry" {
   bucket        = var.s3_bucket_name
@@ -53,7 +73,8 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "telemetry_encrypt
 
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      sse_algorithm     = var.enable_kms_encryption ? "aws:kms" : "AES256"
+      kms_master_key_id = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : null
     }
   }
 }
@@ -122,7 +143,7 @@ resource "aws_kinesis_stream" "telemetry_stream" {
   shard_count      = var.environment == "prod" ? 2 : 1 # Shard count for dev/prod
   retention_period = 24
   encryption_type  = "KMS"
-  kms_key_id       = "alias/aws/kinesis"
+  kms_key_id       = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : "alias/aws/kinesis"
 
   stream_mode_details {
     stream_mode = "ON_DEMAND"

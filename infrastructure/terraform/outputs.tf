@@ -76,3 +76,8 @@ output "access_logs_bucket_name" {
   value       = aws_s3_bucket.access_logs.id
   description = "Name of the S3 bucket storing server access logs for compliance"
 }
+
+output "kms_key_arn" {
+  value       = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : null
+  description = "ARN of the KMS Customer Managed Key for encryption at rest"
+}

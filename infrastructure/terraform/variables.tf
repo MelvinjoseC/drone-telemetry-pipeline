@@ -49,3 +49,9 @@ variable "alert_email" {
   description = "Email address to send pipeline alerts to. If empty, subscription is skipped."
   default     = ""
 }
+
+variable "enable_kms_encryption" {
+  type        = bool
+  description = "Enable AWS KMS customer-managed key encryption for S3 and Kinesis"
+  default     = false
+}
