@@ -82,19 +82,40 @@ def run_pipeline_e2e_simulation():
     result = lambda_function.lambda_handler(event, None)
     print(f"[INFO] Execution returned: {result}")
 
-    # 4. Verify Assertions
+    # 4. Verify Assertions (RECORD mode)
     # 5 successful records written + 1 quarantined record written to S3 = 6 calls
     call_count = mock_s3.put_object.call_count
-    print(f"[OK] Total S3 put_object invocations: {call_count}")
-
-    if call_count == 6:
+    print(f"[OK] Total S3 put_object invocations (RECORD mode): {call_count}")
+    if call_count != 6 or result.get("batchItemFailures"):
         print(
-            "[SUCCESS] All 5 telemetry records stored and 1 poison-pill quarantined successfully!"
+            f"[ERROR] Unexpected RECORD mode result: calls={call_count}, result={result}"
+        )
+        return False
+
+    # 5. Verify BATCH_NDJSON + Partition Manifest mode
+    mock_s3.reset_mock()
+    orig_mode = lambda_function.AGGREGATION_MODE
+    orig_manifest = lambda_function.ENABLE_PARTITION_MANIFEST
+    try:
+        lambda_function.AGGREGATION_MODE = "BATCH_NDJSON"
+        lambda_function.ENABLE_PARTITION_MANIFEST = True
+        batch_result = lambda_function.lambda_handler(event, None)
+    finally:
+        lambda_function.AGGREGATION_MODE = orig_mode
+        lambda_function.ENABLE_PARTITION_MANIFEST = orig_manifest
+
+    batch_calls = mock_s3.put_object.call_count
+    print(
+        f"[OK] Total S3 put_object invocations (BATCH_NDJSON + manifest): {batch_calls}"
+    )
+
+    if batch_calls == 3 and not batch_result.get("batchItemFailures"):
+        print(
+            "[SUCCESS] RECORD and BATCH_NDJSON modes verified with DLQ quarantine and manifest!"
         )
         return True
-    else:
-        print(f"[ERROR] Expected 6 S3 put_object calls, got {call_count}")
-        return False
+    print(f"[ERROR] Expected 3 S3 calls in BATCH_NDJSON mode, got {batch_calls}")
+    return False
 
 
 if __name__ == "__main__":

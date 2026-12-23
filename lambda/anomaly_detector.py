@@ -14,6 +14,7 @@ Author: Melvin Chacko Jose
 import math
 import os
 from typing import Any, Dict, List, Optional
+
 from telemetry_model import check_geofence_containment
 
 # Configurable regulatory and safety thresholds

@@ -28,6 +28,7 @@ install:
 lint:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
+	$(PYTHON) -m bandit -r lambda/ device-simulator/ scripts/ -ll -s B101,B311
 
 format:
 	$(PYTHON) -m ruff format .
@@ -67,4 +68,4 @@ local-down:
 	docker compose down
 
 clean:
-	rm -rf .coverage .coverage.* htmlcov .ruff_cache __pycache__ */__pycache__ tests/__pycache__
+	$(PYTHON) -c "import pathlib, shutil; [shutil.rmtree(p, ignore_errors=True) for p in pathlib.Path('.').rglob('__pycache__')]; [shutil.rmtree(p, ignore_errors=True) for p in ('.ruff_cache', '.pytest_cache', 'htmlcov')]; [p.unlink(missing_ok=True) for p in pathlib.Path('.').glob('.coverage*')]"

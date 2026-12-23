@@ -1,7 +1,7 @@
+import base64
+import json
 import os
 import sys
-import json
-import base64
 import unittest
 from unittest.mock import MagicMock, patch
 
