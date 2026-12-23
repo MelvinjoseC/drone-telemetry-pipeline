@@ -83,6 +83,35 @@ class TestTelemetryModel(unittest.TestCase):
         with self.assertRaises(TelemetryValidationError):
             validate_timestamp("")
 
+    def test_reject_non_finite_and_boolean_values(self):
+        for bad_val in (float("nan"), float("inf"), float("-inf"), True):
+            bad_alt = dict(self.valid_payload, altitude_m=bad_val)
+            with self.assertRaises(TelemetryValidationError):
+                validate_telemetry(bad_alt)
+
+        with self.assertRaises(TelemetryValidationError):
+            validate_telemetry(["not", "a", "dict"])
+
+    def test_optional_extended_fields_and_landed_mode(self):
+        payload = dict(
+            self.valid_payload,
+            flight_mode="LANDED",
+            motor_temp_c=64.25,
+            climb_rate_ms=-2.5,
+            wind_speed_kmh=18.4,
+            geofence_id="ZONE-ALPHA",
+        )
+        sanitized = validate_telemetry(payload)
+        self.assertEqual(sanitized["flight_mode"], "LANDED")
+        self.assertEqual(sanitized["motor_temp_c"], 64.2)
+        self.assertEqual(sanitized["climb_rate_ms"], -2.5)
+        self.assertEqual(sanitized["wind_speed_kmh"], 18.4)
+        self.assertEqual(sanitized["geofence_id"], "ZONE-ALPHA")
+
+        bad_temp = dict(self.valid_payload, motor_temp_c=220.0)
+        with self.assertRaises(TelemetryValidationError):
+            validate_telemetry(bad_temp)
+
 
 if __name__ == "__main__":
     unittest.main()

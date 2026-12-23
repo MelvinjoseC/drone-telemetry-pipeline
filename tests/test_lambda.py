@@ -186,6 +186,89 @@ class TestLambdaFunction(unittest.TestCase):
         lines = [line for line in body.strip().split("\n") if line]
         self.assertEqual(len(lines), 2)
 
+    def test_build_s3_key_sanitizes_traversal(self):
+        key = lambda_function.build_s3_key("../evil", "2024-01-15T10:30:00+00:00")
+        self.assertNotIn("..", key)
+        self.assertTrue(
+            key.startswith("telemetry/year=2024/month=01/day=15/hour=10/___evil_")
+        )
+
+    @patch("lambda_function.s3")
+    def test_batch_ndjson_failure_excludes_quarantined_records(self, mock_s3):
+        def put_side_effect(**kwargs):
+            if kwargs["Key"].endswith(".ndjson"):
+                raise RuntimeError("S3 outage")
+            return {}
+
+        mock_s3.put_object.side_effect = put_side_effect
+
+        good_payload = {
+            "drone_id": "DRONE-001",
+            "timestamp": "2024-01-15T10:30:00Z",
+            "latitude": 10.8505,
+            "longitude": 76.2711,
+            "altitude_m": 80.0,
+            "speed_kmh": 30.0,
+            "battery_pct": 90.0,
+        }
+        event = {
+            "Records": [
+                {
+                    "kinesis": {
+                        "data": base64.b64encode(
+                            json.dumps(good_payload).encode("utf-8")
+                        ).decode("utf-8"),
+                        "sequenceNumber": "seq-good",
+                    }
+                },
+                {
+                    "kinesis": {
+                        "data": base64.b64encode(b"not-json").decode("utf-8"),
+                        "sequenceNumber": "seq-poison",
+                    }
+                },
+            ]
+        }
+
+        orig_mode = lambda_function.AGGREGATION_MODE
+        try:
+            lambda_function.AGGREGATION_MODE = "BATCH_NDJSON"
+            result = lambda_function.lambda_handler(event, None)
+        finally:
+            lambda_function.AGGREGATION_MODE = orig_mode
+
+        self.assertEqual(result["batchItemFailures"], [{"itemIdentifier": "seq-good"}])
+
+    @patch("lambda_function.sns")
+    def test_publish_anomaly_alert_cooldown_and_rollback(self, mock_sns):
+        lambda_function._ALERT_COOLDOWN_CACHE.clear()
+        orig_enabled = lambda_function.ENABLE_SNS_ALERTS
+        orig_arn = lambda_function.SNS_ALERT_TOPIC_ARN
+        try:
+            lambda_function.ENABLE_SNS_ALERTS = True
+            lambda_function.SNS_ALERT_TOPIC_ARN = "arn:aws:sns:us-east-1:123:alerts"
+            payload = {"drone_id": "DRONE-SNS", "timestamp": "2024-01-15T10:30:00Z"}
+            anomalies = [{"code": "CRITICAL_BATTERY", "severity": "CRITICAL"}]
+
+            # Failure rolls back cooldown cache
+            mock_sns.publish.side_effect = RuntimeError("SNS error")
+            self.assertIsNone(lambda_function.publish_anomaly_alert(payload, anomalies))
+            self.assertNotIn(
+                "DRONE-SNS:CRITICAL_BATTERY", lambda_function._ALERT_COOLDOWN_CACHE
+            )
+
+            # Success populates cache and debounces second call
+            mock_sns.publish.side_effect = None
+            mock_sns.publish.return_value = {"MessageId": "msg-123"}
+            self.assertEqual(
+                lambda_function.publish_anomaly_alert(payload, anomalies), "msg-123"
+            )
+            self.assertIsNone(lambda_function.publish_anomaly_alert(payload, anomalies))
+        finally:
+            lambda_function.ENABLE_SNS_ALERTS = orig_enabled
+            lambda_function.SNS_ALERT_TOPIC_ARN = orig_arn
+            lambda_function._ALERT_COOLDOWN_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

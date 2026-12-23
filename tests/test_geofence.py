@@ -37,6 +37,31 @@ class TestGeofenceAndSpatial(unittest.TestCase):
         outside = is_point_in_polygon(10.25, 76.05, self.polygon)
         self.assertFalse(outside)
 
+    def test_point_on_polygon_boundary_edges(self):
+        # Western vertical edge, southern horizontal edge, and corner vertex
+        self.assertTrue(is_point_in_polygon(10.05, 76.0, self.polygon))
+        self.assertTrue(is_point_in_polygon(10.0, 76.05, self.polygon))
+        self.assertTrue(is_point_in_polygon(10.0, 76.0, self.polygon))
+        # Degenerate polygon (< 3 vertices)
+        self.assertFalse(is_point_in_polygon(10.0, 76.0, [(10.0, 76.0), (10.1, 76.1)]))
+
+    def test_geofence_malformed_inputs(self):
+        inverted_bbox = {
+            "min_lat": 12.0,
+            "max_lat": 10.0,
+            "min_lon": 76.0,
+            "max_lon": 77.0,
+        }
+        self.assertFalse(
+            check_geofence_containment(11.0, 76.5, bounding_box=inverted_bbox)
+        )
+        self.assertFalse(
+            check_geofence_containment(10.05, 76.05, geofence_polygon=[[10.0]])
+        )
+        self.assertFalse(
+            check_geofence_containment(float("nan"), 76.05, bounding_box=self.bbox)
+        )
+
     def test_check_geofence_containment_bbox(self):
         self.assertTrue(
             check_geofence_containment(10.05, 76.05, bounding_box=self.bbox)

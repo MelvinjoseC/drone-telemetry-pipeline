@@ -73,6 +73,41 @@ class TestAnomalyDetector(unittest.TestCase):
         codes = [a["code"] for a in anomalies]
         self.assertIn("EMERGENCY_STATE_ACTIVE", codes)
 
+    def test_thermal_descent_and_wind_anomalies(self):
+        payload = {
+            "altitude_m": 50.0,
+            "speed_kmh": 30.0,
+            "battery_pct": 80.0,
+            "flight_mode": "AUTO",
+            "motor_temp_c": 105.0,
+            "climb_rate_ms": -12.0,
+            "wind_speed_kmh": 70.0,
+        }
+        anomalies = detect_anomalies(payload)
+        by_code = {a["code"]: a for a in anomalies}
+        self.assertIn("MOTOR_OVERHEAT", by_code)
+        self.assertEqual(by_code["MOTOR_OVERHEAT"]["severity"], "CRITICAL")
+        self.assertIn("UNCONTROLLED_RAPID_DESCENT", by_code)
+        self.assertIn("HIGH_WIND_WARNING", by_code)
+        self.assertEqual(by_code["HIGH_WIND_WARNING"]["severity"], "HIGH")
+
+        # Rapid descent is normal during LANDING / LANDED
+        landing_payload = dict(
+            payload, flight_mode="LANDED", motor_temp_c=50.0, wind_speed_kmh=10.0
+        )
+        landing_codes = [a["code"] for a in detect_anomalies(landing_payload)]
+        self.assertNotIn("UNCONTROLLED_RAPID_DESCENT", landing_codes)
+
+    def test_null_metric_payload_safety(self):
+        payload = {
+            "altitude_m": None,
+            "speed_kmh": None,
+            "battery_pct": None,
+            "motor_temp_c": "invalid",
+        }
+        anomalies = detect_anomalies(payload)
+        self.assertEqual(anomalies, [])
+
 
 if __name__ == "__main__":
     unittest.main()

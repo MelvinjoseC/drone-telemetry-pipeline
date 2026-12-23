@@ -80,6 +80,37 @@ class TestStreamAggregator(unittest.TestCase):
         self.assertEqual(results["DRONE-A"]["record_count"], 1)
         self.assertEqual(results["DRONE-B"]["record_count"], 1)
 
+    def test_antipodal_haversine_and_out_of_order_aggregation(self):
+        # Antipodal points should not raise math domain error
+        dist = haversine_distance(0.0, 0.0, 0.0, 180.0)
+        self.assertGreater(dist, 20_000_000.0)
+
+        out_of_order = [
+            {
+                "drone_id": "DRONE-Z",
+                "timestamp": "2024-01-15T10:02:00Z",
+                "latitude": 10.005,
+                "longitude": 76.005,
+                "altitude_m": None,
+                "speed_kmh": 40.0,
+                "battery_pct": 85.0,
+            },
+            {
+                "drone_id": "DRONE-Z",
+                "timestamp": "2024-01-15T10:00:00Z",
+                "latitude": 10.0,
+                "longitude": 76.0,
+                "altitude_m": 50.0,
+                "speed_kmh": 30.0,
+                "battery_pct": 90.0,
+            },
+        ]
+        summary = aggregate_stream_records(out_of_order)["DRONE-Z"]
+        self.assertEqual(summary["duration_seconds"], 120.0)
+        self.assertEqual(summary["battery"]["start_pct"], 90.0)
+        self.assertEqual(summary["battery"]["current_pct"], 85.0)
+        self.assertEqual(summary["battery"]["drain_pct"], 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()
