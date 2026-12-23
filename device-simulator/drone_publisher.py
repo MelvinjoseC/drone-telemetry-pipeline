@@ -60,6 +60,7 @@ class DroneSimulator:
         start_lon: float = START_LON,
         tick_offset: int = 0,
         scenario: Optional[str] = None,
+        interval_seconds: float = float(SEND_INTERVAL),
     ):
         self.drone_id = drone_id
         self.lat = start_lat
@@ -73,6 +74,7 @@ class DroneSimulator:
         self.flight_mode = "TAKEOFF"
         self.tick = tick_offset
         self.scenario = scenario
+        self.interval_seconds = max(0.1, float(interval_seconds))
         self.motor_temp = 32.0  # Celsius
         self.prev_altitude = 0.0
         self.wind_speed = 12.0  # km/h
@@ -112,7 +114,10 @@ class DroneSimulator:
 
         if self.navigator:
             new_lat, new_lon, new_alt, new_spd, new_hdg, finished = self.navigator.step(
-                self.lat, self.lon, self.altitude, interval_seconds=2.0
+                self.lat,
+                self.lon,
+                self.altitude,
+                interval_seconds=self.interval_seconds,
             )
             self.lat = new_lat
             self.lon = new_lon
@@ -169,7 +174,7 @@ class DroneSimulator:
                 print(f"\n[CYCLE] [{self.drone_id}] New flight cycle started!\n")
 
         # ── Thermodynamics & Wind Vector Physics ───────
-        climb_rate_ms = (self.altitude - self.prev_altitude) / 2.0
+        climb_rate_ms = (self.altitude - self.prev_altitude) / self.interval_seconds
         self.prev_altitude = self.altitude
 
         # Subtle wind gust variation
@@ -180,7 +185,7 @@ class DroneSimulator:
         self.motor_temp += (target_temp - self.motor_temp) * 0.15
 
         # ── Battery drain (adjusted for aerodynamic workload)
-        if self.flight_mode != "TAKEOFF":
+        if self.flight_mode not in ("TAKEOFF", "LANDED"):
             drain = 0.3 + (max(0.0, climb_rate_ms) * 0.04) + (self.speed / 200.0 * 0.05)
             self.battery = max(self.battery - drain, 0.0)
 
@@ -214,6 +219,7 @@ class FleetSimulator:
         start_lat: float = START_LAT,
         start_lon: float = START_LON,
         scenario: Optional[str] = None,
+        interval_seconds: float = float(SEND_INTERVAL),
     ):
         if drone_ids and len(drone_ids) > 0:
             self.drones = [
@@ -223,6 +229,7 @@ class FleetSimulator:
                     start_lon=start_lon + (i * 0.002),
                     tick_offset=i * 3,
                     scenario=scenario,
+                    interval_seconds=interval_seconds,
                 )
                 for i, d_id in enumerate(drone_ids)
             ]
@@ -234,6 +241,7 @@ class FleetSimulator:
                     start_lon=start_lon + (i * 0.002),
                     tick_offset=i * 3,
                     scenario=scenario,
+                    interval_seconds=interval_seconds,
                 )
                 for i in range(max(1, fleet_size))
             ]
@@ -261,7 +269,13 @@ def on_disconnect(client, userdata, rc):
 
 # ── Setup MQTT ────────────────────────────────────
 def setup_mqtt(client_id: str = DRONE_ID):
-    client = mqtt.Client(client_id=client_id)
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        client = mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION1,
+            client_id=client_id,
+        )
+    else:
+        client = mqtt.Client(client_id=client_id)
     client.on_connect = on_connect
     client.on_publish = on_publish
     client.on_disconnect = on_disconnect
@@ -336,6 +350,7 @@ def main():
         drone_ids=drone_ids,
         fleet_size=args.fleet_size,
         scenario=args.scenario if args.scenario != "default" else None,
+        interval_seconds=args.interval,
     )
 
     print("[INFO] Drone Telemetry Publisher Starting...")

@@ -42,6 +42,7 @@ def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> fl
         math.sin(delta_phi / 2.0) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2
     )
+    a = min(1.0, max(0.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return earth_radius_m * c
 
@@ -75,6 +76,7 @@ class WaypointNavigator:
         self.waypoints = waypoints
         self.current_idx = 0
         self.is_completed = False
+        self._hover_remaining = 0.0
 
     def step(
         self,
@@ -99,20 +101,66 @@ class WaypointNavigator:
                 True,
             )
 
+        dt_sec = max(0.1, float(interval_seconds))
         target = self.waypoints[self.current_idx]
+
+        # Handle active hover dwell at waypoint before advancing
+        if self._hover_remaining > 0.0:
+            self._hover_remaining = max(0.0, self._hover_remaining - dt_sec)
+            if self._hover_remaining == 0.0:
+                self.current_idx += 1
+                if self.current_idx >= len(self.waypoints):
+                    self.is_completed = True
+            return (
+                target.lat,
+                target.lon,
+                target.altitude_m,
+                0.0,
+                0.0,
+                self.is_completed,
+            )
+
         dist_to_target = haversine_distance(
             current_lat, current_lon, target.lat, target.lon
         )
         bearing = calculate_bearing(current_lat, current_lon, target.lat, target.lon)
 
         speed_ms = (target.speed_kmh * 1000.0) / 3600.0
-        step_dist = speed_ms * interval_seconds
+        step_dist = speed_ms * dt_sec
+        max_alt_step = 3.0 * dt_sec
 
-        # Check if waypoint reached
+        # Climb / descend towards target altitude
+        alt_diff = target.altitude_m - current_alt
+        alt_step = min(abs(alt_diff), max_alt_step) * (1 if alt_diff >= 0 else -1)
+        new_alt = max(0.0, current_alt + alt_step)
+
+        # Check if waypoint horizontal position reached
         if dist_to_target <= step_dist or dist_to_target < 2.0:
             new_lat = target.lat
             new_lon = target.lon
+            # Wait for vertical altitude convergence before marking waypoint reached
+            if abs(target.altitude_m - new_alt) > 0.5:
+                return (
+                    new_lat,
+                    new_lon,
+                    new_alt,
+                    target.speed_kmh,
+                    bearing,
+                    False,
+                )
+
             new_alt = target.altitude_m
+            if target.hover_seconds > 0.0:
+                self._hover_remaining = target.hover_seconds
+                return (
+                    new_lat,
+                    new_lon,
+                    new_alt,
+                    0.0,
+                    bearing,
+                    False,
+                )
+
             self.current_idx += 1
             if self.current_idx >= len(self.waypoints):
                 self.is_completed = True
@@ -127,20 +175,12 @@ class WaypointNavigator:
 
         # Move intermediate distance along bearing
         rad_bearing = math.radians(bearing)
+        cos_lat = max(1e-6, math.cos(math.radians(current_lat)))
         delta_lat = (step_dist * math.cos(rad_bearing)) / 111320.0
-        delta_lon = (step_dist * math.sin(rad_bearing)) / (
-            111320.0 * math.cos(math.radians(current_lat))
-        )
+        delta_lon = (step_dist * math.sin(rad_bearing)) / (111320.0 * cos_lat)
 
         new_lat = current_lat + delta_lat
         new_lon = current_lon + delta_lon
-
-        # Climb / descend towards target altitude
-        alt_diff = target.altitude_m - current_alt
-        alt_step = min(abs(alt_diff), 3.0 * interval_seconds) * (
-            1 if alt_diff >= 0 else -1
-        )
-        new_alt = max(0.0, current_alt + alt_step)
 
         return (
             new_lat,
