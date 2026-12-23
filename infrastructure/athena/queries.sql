@@ -68,3 +68,16 @@ SELECT
 FROM "drone_telemetry_db_dev"."telemetry_records"
 GROUP BY flight_mode
 ORDER BY count DESC;
+
+
+-- 6. Thermal Stress & High Wind Anomaly Summary
+SELECT
+    drone_id,
+    COUNT(*) AS anomaly_events,
+    ROUND(MAX(motor_temp_c), 1) AS peak_motor_temp_c,
+    ROUND(MAX(wind_speed_kmh), 1) AS peak_wind_kmh,
+    ROUND(MIN(climb_rate_ms), 2) AS max_descent_rate_ms
+FROM "drone_telemetry_db_dev"."telemetry_records"
+WHERE has_anomaly = true
+GROUP BY drone_id
+ORDER BY anomaly_events DESC;

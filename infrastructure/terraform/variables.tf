@@ -66,3 +66,20 @@ variable "enable_kms_encryption" {
   description = "Enable AWS KMS customer-managed key encryption for S3 and Kinesis"
   default     = false
 }
+
+variable "lambda_aggregation_mode" {
+  type        = string
+  description = "Lambda S3 write mode: RECORD (per-message JSON) or BATCH_NDJSON (micro-batch NDJSON)"
+  default     = "RECORD"
+
+  validation {
+    condition     = contains(["RECORD", "BATCH_NDJSON"], var.lambda_aggregation_mode)
+    error_message = "lambda_aggregation_mode must be RECORD or BATCH_NDJSON."
+  }
+}
+
+variable "enable_partition_manifest" {
+  type        = bool
+  description = "Generate S3 partition manifest index files alongside micro-batch NDJSON writes"
+  default     = false
+}

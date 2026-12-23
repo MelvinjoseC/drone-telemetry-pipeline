@@ -334,11 +334,12 @@ resource "aws_lambda_function" "telemetry_processor" {
 
   environment {
     variables = {
-      S3_BUCKET           = aws_s3_bucket.telemetry.id
-      SNS_ALERT_TOPIC_ARN = aws_sns_topic.pipeline_alerts.arn
-      ENABLE_SNS_ALERTS   = "true"
-      AGGREGATION_MODE    = "RECORD"
-      ENABLE_QUARANTINE   = "true"
+      S3_BUCKET                 = aws_s3_bucket.telemetry.id
+      SNS_ALERT_TOPIC_ARN       = aws_sns_topic.pipeline_alerts.arn
+      ENABLE_SNS_ALERTS         = "true"
+      AGGREGATION_MODE          = var.lambda_aggregation_mode
+      ENABLE_PARTITION_MANIFEST = var.enable_partition_manifest ? "true" : "false"
+      ENABLE_QUARANTINE         = "true"
     }
   }
 
@@ -652,6 +653,26 @@ resource "aws_glue_catalog_table" "telemetry_records" {
     columns {
       name = "has_anomaly"
       type = "boolean"
+    }
+    columns {
+      name = "motor_temp_c"
+      type = "double"
+    }
+    columns {
+      name = "climb_rate_ms"
+      type = "double"
+    }
+    columns {
+      name = "wind_speed_kmh"
+      type = "double"
+    }
+    columns {
+      name = "geofence_id"
+      type = "string"
+    }
+    columns {
+      name = "anomalies"
+      type = "array<struct<code:string,severity:string,message:string,metric_value:double,threshold:double>>"
     }
   }
 
