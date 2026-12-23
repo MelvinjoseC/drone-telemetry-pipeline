@@ -8,6 +8,7 @@ Author: Melvin Chacko Jose
 ────────────────────────────────────────────────────────
 """
 
+import math
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -17,6 +18,7 @@ VALID_FLIGHT_MODES: Set[str] = {
     "TAKEOFF",
     "AUTO",
     "LANDING",
+    "LANDED",
     "HOVER",
     "RTL",
     "MANUAL",
@@ -37,6 +39,34 @@ class TelemetryValidationError(ValueError):
     """Raised when incoming telemetry data fails schema or boundary validation."""
 
     pass
+
+
+def _to_finite_float(
+    value: Any,
+    field_name: str,
+    min_val: Optional[float] = None,
+    max_val: Optional[float] = None,
+) -> float:
+    """Convert value to a finite float (rejecting bool, NaN, Inf) and check optional bounds."""
+    if isinstance(value, bool):
+        raise TelemetryValidationError(f"{field_name} must be numeric, not bool")
+    try:
+        numeric = float(value)
+    except (ValueError, TypeError) as e:
+        raise TelemetryValidationError(f"{field_name} must be numeric: {e}") from e
+
+    if not math.isfinite(numeric):
+        raise TelemetryValidationError(f"{field_name} must be a finite number")
+
+    if min_val is not None and numeric < min_val:
+        raise TelemetryValidationError(
+            f"{field_name} {numeric} out of range [{min_val}, {max_val}]"
+        )
+    if max_val is not None and numeric > max_val:
+        raise TelemetryValidationError(
+            f"{field_name} {numeric} out of range [{min_val}, {max_val}]"
+        )
+    return numeric
 
 
 def validate_timestamp(ts: Any) -> str:
@@ -181,62 +211,27 @@ def validate_telemetry(payload: Dict[str, Any]) -> Dict[str, Any]:
     validated_ts = validate_timestamp(payload["timestamp"])
 
     # 3. GPS Coordinates validation
-    try:
-        latitude = float(payload["latitude"])
-        longitude = float(payload["longitude"])
-    except (ValueError, TypeError) as e:
-        raise TelemetryValidationError(
-            f"Latitude and longitude must be numeric: {e}"
-        ) from e
-
-    if not (-90.0 <= latitude <= 90.0):
-        raise TelemetryValidationError(
-            f"Latitude {latitude} out of bounds [-90.0, 90.0]"
-        )
-    if not (-180.0 <= longitude <= 180.0):
-        raise TelemetryValidationError(
-            f"Longitude {longitude} out of bounds [-180.0, 180.0]"
-        )
+    latitude = _to_finite_float(payload["latitude"], "latitude", -90.0, 90.0)
+    longitude = _to_finite_float(payload["longitude"], "longitude", -180.0, 180.0)
 
     # 4. Altitude validation (in meters)
-    try:
-        altitude_m = float(payload["altitude_m"])
-    except (ValueError, TypeError) as e:
-        raise TelemetryValidationError(f"altitude_m must be numeric: {e}") from e
-
-    if altitude_m < 0.0 or altitude_m > 5000.0:
-        raise TelemetryValidationError(
-            f"altitude_m {altitude_m} out of realistic range [0.0, 5000.0]"
-        )
+    altitude_m = _to_finite_float(payload["altitude_m"], "altitude_m", 0.0, 5000.0)
 
     # 5. Speed validation (in km/h)
-    try:
-        speed_kmh = float(payload["speed_kmh"])
-    except (ValueError, TypeError) as e:
-        raise TelemetryValidationError(f"speed_kmh must be numeric: {e}") from e
-
-    if speed_kmh < 0.0 or speed_kmh > 400.0:
-        raise TelemetryValidationError(
-            f"speed_kmh {speed_kmh} out of realistic range [0.0, 400.0]"
-        )
+    speed_kmh = _to_finite_float(payload["speed_kmh"], "speed_kmh", 0.0, 400.0)
 
     # 6. Battery percentage validation
-    try:
-        battery_pct = float(payload["battery_pct"])
-    except (ValueError, TypeError) as e:
-        raise TelemetryValidationError(f"battery_pct must be numeric: {e}") from e
-
-    if not (0.0 <= battery_pct <= 100.0):
-        raise TelemetryValidationError(
-            f"battery_pct {battery_pct} out of range [0.0, 100.0]"
-        )
+    battery_pct = _to_finite_float(payload["battery_pct"], "battery_pct", 0.0, 100.0)
 
     # 7. Optional Heading validation
-    heading_deg = payload.get("heading_deg", 0.0)
-    try:
-        heading_deg = float(heading_deg) % 360.0
-    except (ValueError, TypeError):
+    heading_raw = payload.get("heading_deg", 0.0)
+    if heading_raw is None:
         heading_deg = 0.0
+    else:
+        try:
+            heading_deg = _to_finite_float(heading_raw, "heading_deg") % 360.0
+        except TelemetryValidationError:
+            heading_deg = 0.0
 
     # 8. Flight mode & status normalization
     flight_mode = str(payload.get("flight_mode", "AUTO")).upper()
@@ -265,24 +260,24 @@ def validate_telemetry(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     # Optional extended flight telemetry fields
     if "motor_temp_c" in payload and payload["motor_temp_c"] is not None:
-        try:
-            sanitized["motor_temp_c"] = round(float(payload["motor_temp_c"]), 1)
-        except (ValueError, TypeError):
-            pass
+        sanitized["motor_temp_c"] = round(
+            _to_finite_float(payload["motor_temp_c"], "motor_temp_c", -40.0, 150.0), 1
+        )
 
     if "climb_rate_ms" in payload and payload["climb_rate_ms"] is not None:
-        try:
-            sanitized["climb_rate_ms"] = round(float(payload["climb_rate_ms"]), 2)
-        except (ValueError, TypeError):
-            pass
+        sanitized["climb_rate_ms"] = round(
+            _to_finite_float(payload["climb_rate_ms"], "climb_rate_ms", -50.0, 50.0), 2
+        )
 
     if "wind_speed_kmh" in payload and payload["wind_speed_kmh"] is not None:
-        try:
-            sanitized["wind_speed_kmh"] = round(float(payload["wind_speed_kmh"]), 2)
-        except (ValueError, TypeError):
-            pass
+        sanitized["wind_speed_kmh"] = round(
+            _to_finite_float(payload["wind_speed_kmh"], "wind_speed_kmh", 0.0, 200.0),
+            2,
+        )
 
     if "geofence_id" in payload and payload["geofence_id"] is not None:
-        sanitized["geofence_id"] = str(payload["geofence_id"]).strip()
+        geofence_id = str(payload["geofence_id"]).strip()
+        if geofence_id:
+            sanitized["geofence_id"] = geofence_id
 
     return sanitized
