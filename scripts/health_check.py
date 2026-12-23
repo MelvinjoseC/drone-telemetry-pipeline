@@ -145,14 +145,23 @@ def check_aws_services(
         }
         return False
 
+    aws_region = os.getenv("AWS_REGION", "us-east-1")
     try:
-        sts = boto3.client("sts")
+        import config
+
+        aws_region = getattr(config, "AWS_REGION", aws_region)
+    except ImportError:
+        pass
+
+    try:
+        sts = boto3.client("sts", region_name=aws_region)
         identity = sts.get_caller_identity()
         report["checks"]["aws_auth"] = {
             "status": "PASS",
             "account": identity.get("Account"),
             "arn": identity.get("Arn"),
             "user_id": identity.get("UserId"),
+            "region": aws_region,
         }
     except (NoCredentialsError, ClientError) as e:
         report["checks"]["aws_auth"] = {
@@ -167,7 +176,7 @@ def check_aws_services(
             import config
 
             bucket_name = getattr(config, "S3_BUCKET", "drone-telemetry-data")
-            s3 = boto3.client("s3")
+            s3 = boto3.client("s3", region_name=aws_region)
             s3.head_bucket(Bucket=bucket_name)
             report["checks"]["s3_bucket"] = {
                 "status": "PASS",
@@ -186,7 +195,7 @@ def check_aws_services(
             import config
 
             stream_name = getattr(config, "KINESIS_STREAM", "DroneDataStream")
-            kinesis = boto3.client("kinesis")
+            kinesis = boto3.client("kinesis", region_name=aws_region)
             res = kinesis.describe_stream_summary(StreamName=stream_name)
             status = res["StreamDescriptionSummary"]["StreamStatus"]
             report["checks"]["kinesis_stream"] = {
@@ -207,9 +216,11 @@ def run_health_checks(
     verify_aws: bool = False,
     test_s3: bool = False,
     test_kinesis: bool = False,
+    report: Dict[str, Any] = None,
 ) -> bool:
     """Run all health check modules and print formatted diagnostic console report."""
-    report: Dict[str, Any] = {"checks": {}}
+    if report is None:
+        report = {"checks": {}}
 
     print("[INFO] Running Drone Telemetry Pipeline Health Diagnostics...")
     print("=" * 60)
@@ -217,7 +228,7 @@ def run_health_checks(
     check_config(report)
     check_dependencies(report)
 
-    if verify_aws:
+    if verify_aws or test_s3 or test_kinesis:
         check_aws_services(report, test_s3=test_s3, test_kinesis=test_kinesis)
 
     has_failures = False
@@ -277,23 +288,17 @@ def main():
     args = parser.parse_args()
 
     report: Dict[str, Any] = {"checks": {}}
-    check_config(report)
-    check_dependencies(report)
-    if args.verify_aws or args.check_s3 or args.check_kinesis:
-        check_aws_services(
-            report, test_s3=args.check_s3, test_kinesis=args.check_kinesis
-        )
+    success = run_health_checks(
+        verify_aws=args.verify_aws,
+        test_s3=args.check_s3,
+        test_kinesis=args.check_kinesis,
+        report=report,
+    )
 
     if args.json_output:
         with open(args.json_output, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
         print(f"[OK] Diagnostic report saved to {args.json_output}")
-
-    success = run_health_checks(
-        verify_aws=args.verify_aws,
-        test_s3=args.check_s3,
-        test_kinesis=args.check_kinesis,
-    )
 
     if args.strict and any(
         c.get("status") in ("WARN", "FAIL") for c in report["checks"].values()
