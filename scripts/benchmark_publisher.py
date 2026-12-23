@@ -84,11 +84,12 @@ def run_benchmark(
     validate: bool = True,
 ) -> Dict[str, Any]:
     """Run full load benchmark across concurrent worker threads."""
-    records_per_worker = total_records // concurrency
-    actual_records = records_per_worker * concurrency
+    total_records = max(1, int(total_records))
+    concurrency = max(1, min(int(concurrency), total_records))
+    base_count, remainder = divmod(total_records, concurrency)
 
     print("[INFO] Starting Drone Telemetry Ingestion Benchmark...")
-    print(f"   Target Records : {actual_records:,}")
+    print(f"   Target Records : {total_records:,}")
     print(f"   Worker Threads : {concurrency}")
     print(f"   Validation     : {'Enabled' if validate else 'Disabled'}")
     print("-" * 60)
@@ -100,7 +101,12 @@ def run_benchmark(
 
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         futures = [
-            executor.submit(generate_worker_batch, wid, records_per_worker, validate)
+            executor.submit(
+                generate_worker_batch,
+                wid,
+                base_count + (1 if wid < remainder else 0),
+                validate,
+            )
             for wid in range(concurrency)
         ]
 
@@ -117,13 +123,16 @@ def run_benchmark(
     p90 = all_latencies[int(len(all_latencies) * 0.90)] if all_latencies else 0.0
     p99 = all_latencies[int(len(all_latencies) * 0.99)] if all_latencies else 0.0
 
-    throughput_rps = actual_records / overall_elapsed if overall_elapsed > 0 else 0
+    throughput_rps = total_records / overall_elapsed if overall_elapsed > 0 else 0.0
     throughput_mb_s = (
-        (total_bytes / (1024 * 1024)) / overall_elapsed if overall_elapsed > 0 else 0
+        (total_bytes / (1024 * 1024)) / overall_elapsed if overall_elapsed > 0 else 0.0
+    )
+    accuracy_str = (
+        f"{(total_valid / total_records) * 100:.1f}%" if validate else "N/A (disabled)"
     )
 
     results = {
-        "total_records": actual_records,
+        "total_records": total_records,
         "valid_records": total_valid,
         "total_bytes": total_bytes,
         "elapsed_seconds": round(overall_elapsed, 4),
@@ -138,7 +147,7 @@ def run_benchmark(
     print("           DRONE TELEMETRY BENCHMARK REPORT")
     print("=" * 60)
     print(f"Total Records Processed   : {results['total_records']:,}")
-    print(f"Validation Accuracy       : {(total_valid / actual_records) * 100:.1f}%")
+    print(f"Validation Accuracy       : {accuracy_str}")
     print(f"Total Data Generated      : {total_bytes / 1024:.1f} KB")
     print(f"Elapsed Wall Time         : {results['elapsed_seconds']} s")
     print(
