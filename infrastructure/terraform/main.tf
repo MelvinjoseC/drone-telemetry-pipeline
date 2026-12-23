@@ -20,6 +20,10 @@ provider "aws" {
   region = var.aws_region
 }
 
+data "aws_caller_identity" "current" {}
+
+data "aws_region" "current" {}
+
 # ── AWS KMS Customer-Managed Key (CMK) ───────────
 resource "aws_kms_key" "telemetry_cmk" {
   count                   = var.enable_kms_encryption ? 1 : 0
@@ -126,6 +130,28 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs_encry
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "access_logs_versioning" {
+  bucket = aws_s3_bucket.access_logs.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "access_logs_lifecycle" {
+  bucket = aws_s3_bucket.access_logs.id
+
+  rule {
+    id     = "expire-old-access-logs"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      days = 90
     }
   }
 }
@@ -282,6 +308,7 @@ data "archive_file" "lambda_zip" {
   type        = "zip"
   source_dir  = "${path.module}/../../lambda"
   output_path = "${path.module}/lambda_function.zip"
+  excludes    = ["__pycache__", "*.pyc"]
 }
 
 # Explicit CloudWatch Log Group to manage retention
@@ -339,7 +366,7 @@ resource "aws_iot_thing" "drone_thing" {
   name = var.drone_id
 }
 
-# IoT Policy
+# IoT Policy (Least-privilege scoped to account, region, and drone telemetry topic)
 resource "aws_iot_policy" "drone_policy" {
   name = "DroneDevicePolicy"
 
@@ -347,9 +374,25 @@ resource "aws_iot_policy" "drone_policy" {
     Version = "2012-10-17"
     Statement = [
       {
+        Effect = "Allow"
+        Action = ["iot:Connect"]
+        Resource = [
+          "arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:client/${var.drone_id}",
+          "arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:client/DRONE-*"
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:Publish", "iot:Receive"]
+        Resource = [
+          "arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:topic/drones/telemetry",
+          "arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:topic/drones/telemetry/*"
+        ]
+      },
+      {
         Effect   = "Allow"
-        Action   = ["iot:Connect", "iot:Publish", "iot:Subscribe", "iot:Receive"]
-        Resource = "*"
+        Action   = ["iot:Subscribe"]
+        Resource = "arn:aws:iot:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:topicfilter/drones/telemetry*"
       }
     ]
   })
