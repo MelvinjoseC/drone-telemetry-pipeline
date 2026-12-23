@@ -70,10 +70,14 @@ ENABLE_SNS_ALERTS = os.environ.get("ENABLE_SNS_ALERTS", "true").lower() in (
     "1",
     "yes",
 )
-ALERT_COOLDOWN_SECONDS = int(os.environ.get("ALERT_COOLDOWN_SECONDS", "60"))
+try:
+    ALERT_COOLDOWN_SECONDS = max(0, int(os.environ.get("ALERT_COOLDOWN_SECONDS", "60")))
+except ValueError:
+    ALERT_COOLDOWN_SECONDS = 60
 
-# In-memory execution context cooldown cache: (drone_id, code) -> last_sent_timestamp
+# In-memory execution context cooldown cache: "drone_id:code" -> last_sent_timestamp
 _ALERT_COOLDOWN_CACHE: Dict[str, float] = {}
+_MAX_COOLDOWN_CACHE_SIZE = 1024
 
 
 # ── S3 Key Builder ────────────────────────────────
@@ -295,13 +299,26 @@ def publish_anomaly_alert(
     drone_id = payload.get("drone_id", "UNKNOWN")
     now_time = time.time()
 
+    # Evict expired entries when cache grows large across warm invocations
+    if len(_ALERT_COOLDOWN_CACHE) >= _MAX_COOLDOWN_CACHE_SIZE:
+        expired_keys = [
+            k
+            for k, ts in _ALERT_COOLDOWN_CACHE.items()
+            if now_time - ts >= ALERT_COOLDOWN_SECONDS
+        ]
+        for k in expired_keys:
+            _ALERT_COOLDOWN_CACHE.pop(k, None)
+
     # Determine which anomalies are outside cooldown period
     pending = []
+    previous_timestamps: Dict[str, float] = {}
     for anom in actionable:
         cache_key = f"{drone_id}:{anom.get('code')}"
         last_sent = _ALERT_COOLDOWN_CACHE.get(cache_key, 0.0)
         if now_time - last_sent >= ALERT_COOLDOWN_SECONDS:
             pending.append(anom)
+            if cache_key in _ALERT_COOLDOWN_CACHE:
+                previous_timestamps[cache_key] = last_sent
             _ALERT_COOLDOWN_CACHE[cache_key] = now_time
 
     if not pending:
@@ -336,12 +353,33 @@ def publish_anomaly_alert(
         )
         return msg_id
     except Exception as e:
+        # Roll back cooldown entries so transient SNS failures do not suppress alerts
+        for anom in pending:
+            cache_key = f"{drone_id}:{anom.get('code')}"
+            if cache_key in previous_timestamps:
+                _ALERT_COOLDOWN_CACHE[cache_key] = previous_timestamps[cache_key]
+            else:
+                _ALERT_COOLDOWN_CACHE.pop(cache_key, None)
         log_json(
             "ERROR",
             f"Failed to publish SNS alert: {str(e)}",
             {"drone_id": drone_id, "error": str(e)},
         )
         return None
+
+
+def _emit_anomaly_events(payload: Dict[str, Any]) -> None:
+    """Log and publish SNS alerts when processed telemetry contains anomalies."""
+    if payload.get("has_anomaly"):
+        log_json(
+            "WARN",
+            f"Flight anomalies detected for {payload['drone_id']}",
+            {
+                "drone_id": payload["drone_id"],
+                "anomalies": payload["anomalies"],
+            },
+        )
+        publish_anomaly_alert(payload, payload["anomalies"])
 
 
 # ── Main handler ──────────────────────────────────
@@ -358,11 +396,11 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         {"batch_size": len(records)},
     )
 
-    batch_item_failures = []
+    batch_item_failures: List[Dict[str, str]] = []
     success_count = 0
     error_count = 0
     quarantine_count = 0
-    batch_payloads = []
+    batch_items: List[Dict[str, Any]] = []
 
     for record in records:
         sequence_number = record.get("kinesis", {}).get("sequenceNumber")
@@ -370,7 +408,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             payload = process_record(record)
 
             if AGGREGATION_MODE == "BATCH_NDJSON":
-                batch_payloads.append(payload)
+                batch_items.append({"payload": payload, "sequence": sequence_number})
             else:
                 s3_key = store_to_s3(payload)
                 log_json(
@@ -384,19 +422,8 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                         "s3_key": s3_key,
                     },
                 )
-
-            if payload.get("has_anomaly"):
-                log_json(
-                    "WARN",
-                    f"Flight anomalies detected for {payload['drone_id']}",
-                    {
-                        "drone_id": payload["drone_id"],
-                        "anomalies": payload["anomalies"],
-                    },
-                )
-                publish_anomaly_alert(payload, payload["anomalies"])
-
-            success_count += 1
+                _emit_anomaly_events(payload)
+                success_count += 1
 
         except Exception as e:
             log_json(
@@ -428,7 +455,8 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 batch_item_failures.append({"itemIdentifier": sequence_number})
 
     # Flush aggregated batch to S3 if running in micro-batching mode
-    if AGGREGATION_MODE == "BATCH_NDJSON" and batch_payloads:
+    if AGGREGATION_MODE == "BATCH_NDJSON" and batch_items:
+        batch_payloads = [item["payload"] for item in batch_items]
         try:
             written_keys = store_batch_to_s3(batch_payloads)
             log_json(
@@ -436,19 +464,23 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 f"Aggregated {len(batch_payloads)} records into {len(written_keys)} NDJSON batch files",
                 {"s3_batch_keys": written_keys, "record_count": len(batch_payloads)},
             )
+            for payload in batch_payloads:
+                _emit_anomaly_events(payload)
+            success_count += len(batch_payloads)
         except Exception as batch_err:
             log_json(
                 "ERROR",
                 f"Failed to write aggregated batch to S3: {str(batch_err)}",
                 {"error": str(batch_err)},
             )
-            # Re-report records as failed if batch write fails
-            for record in records:
-                seq = record.get("kinesis", {}).get("sequenceNumber")
-                if seq and not any(
-                    f["itemIdentifier"] == seq for f in batch_item_failures
-                ):
+            error_count += len(batch_items)
+            # Re-report only non-quarantined batch items as failed
+            seen_failures = {f["itemIdentifier"] for f in batch_item_failures}
+            for item in batch_items:
+                seq = item["sequence"]
+                if seq and seq not in seen_failures:
                     batch_item_failures.append({"itemIdentifier": seq})
+                    seen_failures.add(seq)
 
     log_json(
         "INFO",
