@@ -20,7 +20,7 @@ Incoming telemetry packets are transmitted over MQTT as UTF-8 encoded JSON paylo
 | `speed_kmh` | `float` | **Yes** | `[0.0, 400.0]` | Ground speed in kilometers per hour. |
 | `heading_deg` | `float` | No | `[0.0, 360.0)` | Compass heading in degrees (0° = North, 90° = East). |
 | `battery_pct` | `float` | **Yes** | `[0.0, 100.0]` | Current battery state of charge (SoC). |
-| `flight_mode` | `string` | No | `TAKEOFF`, `AUTO`, `LANDING`, `HOVER`, `RTL`, `MANUAL`, `EMERGENCY` | Autopilot flight control mode. |
+| `flight_mode` | `string` | No | `TAKEOFF`, `AUTO`, `LANDING`, `LANDED`, `HOVER`, `RTL`, `MANUAL`, `EMERGENCY` | Autopilot flight control mode. |
 | `status` | `string` | No | `flying`, `grounded`, `emergency` | High-level operational status. |
 | `motor_temp_c` | `float` | No | `[-40.0, 150.0]` | Motor coil temperature in Celsius. |
 | `climb_rate_ms` | `float` | No | `[-50.0, 50.0]` | Vertical climb/descent velocity in meters/sec. |
@@ -73,6 +73,7 @@ The Lambda stream processor continuously evaluates incoming records against regu
 | `CRITICAL_BATTERY` | **CRITICAL** | `battery_pct <= 15.0%` | Autopilot engages emergency Return-To-Launch (RTL). |
 | `MOTOR_OVERHEAT` | **HIGH / CRITICAL** | `motor_temp_c > 85.0°C` | Throttle back motors or transition to hover cooling. |
 | `UNCONTROLLED_RAPID_DESCENT` | **HIGH** | `climb_rate_ms < -8.0 m/s` (outside landing) | Deploy parachute recovery or increase vertical thrust. |
+| `HIGH_WIND_WARNING` | **WARNING / HIGH** | `wind_speed_kmh > 45.0 km/h` | Reduce ground speed or abort high-altitude hover. |
 | `GEOFENCE_BREACH` | **CRITICAL** | Coordinates outside corridor polygon/bounding box | Trigger failsafe RTL return into authorized air corridor. |
 | `EMERGENCY_STATE_ACTIVE` | **CRITICAL** | `flight_mode == 'EMERGENCY'` | Immediate alert broadcast to air traffic control (ATC). |
 

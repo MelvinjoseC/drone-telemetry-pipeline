@@ -136,10 +136,12 @@ drone-telemetry-pipeline/
 │   ├── test_anomaly_detector.py    # Tests for altitude, speed, and battery anomalies
 │   ├── test_geofence.py            # Tests for polygon containment and GeoJSON export
 │   ├── test_stream_aggregator.py   # Tests for Haversine distance and rolling metrics
-│   └── test_flight_replay.py       # Tests for flight log playback engine
+│   ├── test_flight_replay.py       # Tests for flight log playback engine
+│   └── test_scripts.py             # Tests for compactor, health check, and benchmark CLIs
 │
 ├── docker-compose.yml              # LocalStack and Simulator multi-container stack
 ├── Makefile                        # Unified developer automation commands
+├── pyproject.toml                  # Ruff, pytest, and coverage configuration
 ├── .pre-commit-config.yaml         # Git pre-commit linting and validation hooks
 ├── .coveragerc                     # Code coverage configuration
 └── README.md                       # Project documentation
