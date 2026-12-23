@@ -109,6 +109,40 @@ class TestDroneSimulator(unittest.TestCase):
         patrol_wps = build_perimeter_patrol(10.8505, 76.2711)
         self.assertEqual(len(patrol_wps), 6)
 
+    def test_scenarios_and_rtl_failsafe(self, mock_print):
+        from scenarios import (
+            Waypoint,
+            WaypointNavigator,
+            build_delivery_mission,
+            build_emergency_rtl,
+            build_inspection_survey,
+        )
+
+        self.assertEqual(len(build_delivery_mission(10.0, 76.0)), 7)
+        self.assertGreaterEqual(len(build_inspection_survey(10.0, 76.0, rows=3)), 6)
+        self.assertEqual(len(build_emergency_rtl(10.01, 76.01, 10.0, 76.0)), 4)
+
+        # Hover dwell and polar cos guard
+        wps = [
+            Waypoint(89.999, 76.0, altitude_m=10.0, speed_kmh=20.0, hover_seconds=2.0),
+            Waypoint(90.0, 76.0, altitude_m=0.0, speed_kmh=10.0),
+        ]
+        nav = WaypointNavigator(wps)
+        lat, lon, alt, spd, hdg, done = nav.step(
+            89.999, 76.0, 10.0, interval_seconds=1.0
+        )
+        self.assertFalse(done)
+        self.assertEqual(spd, 0.0)
+        # Hover ticks down
+        _, _, _, _, _, done_hover = nav.step(lat, lon, alt, interval_seconds=2.0)
+        self.assertFalse(done_hover)
+
+        # Low battery triggers automatic RTL failsafe
+        sim = drone_publisher.DroneSimulator(drone_id="DRONE-RTL", scenario="patrol")
+        sim.battery = 14.0
+        pkt = sim.update()
+        self.assertEqual(pkt["flight_mode"], "RTL")
+
 
 if __name__ == "__main__":
     unittest.main()

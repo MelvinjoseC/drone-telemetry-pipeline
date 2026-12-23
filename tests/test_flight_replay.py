@@ -56,6 +56,21 @@ class TestFlightReplay(unittest.TestCase):
         self.assertEqual(summary["total_records"], 2)
         self.assertEqual(summary["sent"], 2)
         self.assertEqual(summary["errors"], 0)
+        # Caller records must not be mutated when restamp_time=True
+        self.assertEqual(self.records[0]["timestamp"], "2024-01-15T10:00:00Z")
+
+    def test_load_flight_log_csv_and_types(self):
+        csv_path = os.path.join(self.temp_dir.name, "test_flight.csv")
+        with open(csv_path, "w", encoding="utf-8") as f:
+            f.write("drone_id,timestamp,latitude,longitude,altitude_m,has_anomaly\n")
+            f.write("007,2024-01-15T10:00:00Z,10.85,76.27,45,false\n")
+
+        loaded = load_flight_log(csv_path)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0]["drone_id"], "007")
+        self.assertIsInstance(loaded[0]["drone_id"], str)
+        self.assertEqual(loaded[0]["altitude_m"], 45)
+        self.assertIs(loaded[0]["has_anomaly"], False)
 
 
 if __name__ == "__main__":
