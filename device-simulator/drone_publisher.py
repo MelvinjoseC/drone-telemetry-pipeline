@@ -97,7 +97,11 @@ class DroneSimulator:
         self.tick += 1
 
         # Check automatic Return-To-Launch emergency failsafe
-        if self.battery <= 15.0 and self.flight_mode not in ("RTL", "LANDING", "LANDED"):
+        if self.battery <= 15.0 and self.flight_mode not in (
+            "RTL",
+            "LANDING",
+            "LANDED",
+        ):
             print(
                 f"\n[FAILSAFE TRIGGERED] [{self.drone_id}] Critical battery ({self.battery:.1f}%). Initiating RTL!\n"
             )

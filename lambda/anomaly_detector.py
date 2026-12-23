@@ -136,7 +136,10 @@ def detect_anomalies(
         try:
             c_rate = float(climb_rate)
             # Negative climb rate indicates descent
-            if c_rate < -abs(max_descent_rate) and flight_mode not in ("LANDING", "LANDED"):
+            if c_rate < -abs(max_descent_rate) and flight_mode not in (
+                "LANDING",
+                "LANDED",
+            ):
                 anomalies.append(
                     {
                         "code": "UNCONTROLLED_RAPID_DESCENT",

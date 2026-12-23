@@ -240,9 +240,7 @@ def build_emergency_rtl(
     Climbs to clear ground obstacles, transits directly home, and lands.
     """
     return [
-        Waypoint(
-            current_lat, current_lon, altitude_m=safe_transit_alt, speed_kmh=15.0
-        ),
+        Waypoint(current_lat, current_lon, altitude_m=safe_transit_alt, speed_kmh=15.0),
         Waypoint(home_lat, home_lon, altitude_m=safe_transit_alt, speed_kmh=45.0),
         Waypoint(home_lat, home_lon, altitude_m=15.0, speed_kmh=15.0),
         Waypoint(home_lat, home_lon, altitude_m=0.0, speed_kmh=0.0),

@@ -69,9 +69,7 @@ def compact_partition(
     Download individual small JSON records from a partition, merge into
     a single NDJSON body, upload compacted file, and remove legacy keys.
     """
-    print(
-        f"[COMPACT] Partition: {partition_prefix} ({len(objects)} individual files)"
-    )
+    print(f"[COMPACT] Partition: {partition_prefix} ({len(objects)} individual files)")
 
     if dry_run:
         total_size = sum(o["Size"] for o in objects)
@@ -102,7 +100,9 @@ def compact_partition(
     # Build compacted NDJSON body
     ndjson_body = "\n".join(json.dumps(r) for r in records) + "\n"
     now_str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    compacted_key = f"{partition_prefix}compacted_{now_str}_{len(records)}_records.ndjson"
+    compacted_key = (
+        f"{partition_prefix}compacted_{now_str}_{len(records)}_records.ndjson"
+    )
 
     # 1. Write compacted file
     s3_client.put_object(
@@ -135,9 +135,7 @@ def compact_partition(
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(
-        description="S3 Telemetry Partition Compactor CLI"
-    )
+    parser = argparse.ArgumentParser(description="S3 Telemetry Partition Compactor CLI")
     parser.add_argument(
         "--bucket",
         required=True,
@@ -188,7 +186,9 @@ def main():
         if len(objs) >= args.min_files:
             candidate_count += 1
             total_files += len(objs)
-            compact_partition(s3_client, args.bucket, prefix, objs, dry_run=args.dry_run)
+            compact_partition(
+                s3_client, args.bucket, prefix, objs, dry_run=args.dry_run
+            )
 
     print("-" * 50)
     print(
