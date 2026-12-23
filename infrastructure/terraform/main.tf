@@ -248,6 +248,35 @@ resource "aws_iam_role_policy_attachment" "lambda_sns" {
   policy_arn = aws_iam_policy.lambda_sns_policy.arn
 }
 
+# KMS CMK Policy for Lambda (Decrypt Kinesis / Encrypt S3 & SNS)
+resource "aws_iam_policy" "lambda_kms_policy" {
+  count       = var.enable_kms_encryption ? 1 : 0
+  name        = "drone-lambda-kms-policy"
+  description = "Allows Lambda to use the telemetry KMS CMK for S3, Kinesis, and SNS encryption"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "kms:Decrypt",
+          "kms:Encrypt",
+          "kms:GenerateDataKey*",
+          "kms:DescribeKey"
+        ]
+        Resource = aws_kms_key.telemetry_cmk[0].arn
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_kms" {
+  count      = var.enable_kms_encryption ? 1 : 0
+  role       = aws_iam_role.lambda_role.name
+  policy_arn = aws_iam_policy.lambda_kms_policy[0].arn
+}
+
 # ── AWS Lambda (Processor Function) ──────────────
 data "archive_file" "lambda_zip" {
   type        = "zip"
@@ -259,6 +288,7 @@ data "archive_file" "lambda_zip" {
 resource "aws_cloudwatch_log_group" "lambda_log_group" {
   name              = "/aws/lambda/${var.lambda_function_name}"
   retention_in_days = var.log_retention_days
+  kms_key_id        = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : null
 
   tags = {
     Environment = var.environment
@@ -392,7 +422,8 @@ resource "aws_iot_topic_rule" "drone_to_kinesis" {
 
 # SNS Topic for alerts
 resource "aws_sns_topic" "pipeline_alerts" {
-  name = "drone-pipeline-alerts-topic"
+  name              = "drone-pipeline-alerts-topic"
+  kms_master_key_id = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : "alias/aws/sns"
 
   tags = {
     Environment = var.environment
@@ -610,7 +641,8 @@ resource "aws_athena_workgroup" "telemetry_analytics" {
     result_configuration {
       output_location = "s3://${aws_s3_bucket.telemetry.id}/athena-results/"
       encryption_configuration {
-        encryption_option = "SSE_S3"
+        encryption_option = var.enable_kms_encryption ? "SSE_KMS" : "SSE_S3"
+        kms_key_arn       = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : null
       }
     }
   }
