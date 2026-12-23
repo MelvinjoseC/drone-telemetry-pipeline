@@ -85,6 +85,25 @@ def validate_timestamp(ts: Any) -> str:
         raise TelemetryValidationError(f"Invalid ISO-8601 timestamp '{ts}': {e}") from e
 
 
+def _is_point_on_segment(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    eps: float = 1e-12,
+) -> bool:
+    """Return True if point (px, py) lies on the closed segment [(ax, ay), (bx, by)]."""
+    cross = (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+    if abs(cross) > eps:
+        return False
+    return (
+        min(ax, bx) - eps <= px <= max(ax, bx) + eps
+        and min(ay, by) - eps <= py <= max(ay, by) + eps
+    )
+
+
 def is_point_in_polygon(
     latitude: float,
     longitude: float,
@@ -106,6 +125,9 @@ def is_point_in_polygon(
 
     for i in range(1, n + 1):
         p2_lat, p2_lon = polygon_coords[i % n]
+
+        if _is_point_on_segment(latitude, longitude, p1_lat, p1_lon, p2_lat, p2_lon):
+            return True
 
         # Check ray intersection with edge (p1, p2)
         if min(p1_lon, p2_lon) < longitude <= max(p1_lon, p2_lon):
@@ -133,16 +155,33 @@ def check_geofence_containment(
     Supports both bounding-box dict {'min_lat', 'max_lat', 'min_lon', 'max_lon'}
     and arbitrary polygonal boundaries [[lat, lon], [lat, lon], ...].
     """
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        return False
+
     if bounding_box:
-        min_lat = bounding_box.get("min_lat", -90.0)
-        max_lat = bounding_box.get("max_lat", 90.0)
-        min_lon = bounding_box.get("min_lon", -180.0)
-        max_lon = bounding_box.get("max_lon", 180.0)
+        try:
+            min_lat = float(bounding_box.get("min_lat", -90.0))
+            max_lat = float(bounding_box.get("max_lat", 90.0))
+            min_lon = float(bounding_box.get("min_lon", -180.0))
+            max_lon = float(bounding_box.get("max_lon", 180.0))
+        except (TypeError, ValueError):
+            return False
+
+        if min_lat > max_lat or min_lon > max_lon:
+            return False
         if not (min_lat <= latitude <= max_lat and min_lon <= longitude <= max_lon):
             return False
 
     if geofence_polygon:
-        polygon_tuples = [(p[0], p[1]) for p in geofence_polygon]
+        try:
+            polygon_tuples = [
+                (float(p[0]), float(p[1])) for p in geofence_polygon if len(p) >= 2
+            ]
+        except (TypeError, ValueError):
+            return False
+
+        if len(polygon_tuples) != len(geofence_polygon):
+            return False
         if not is_point_in_polygon(latitude, longitude, polygon_tuples):
             return False
 
