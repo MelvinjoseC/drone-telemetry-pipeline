@@ -29,7 +29,7 @@
         <div class="w-3 h-3 rounded-full bg-emerald-500 radar-pulse"></div>
         <h1 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
           <span>🚁 Drone Telemetry Pipeline</span>
-          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-sky-950 text-sky-400 border border-sky-800">v2.1.0</span>
+          <span class="text-xs font-semibold px-2 py-0.5 rounded bg-sky-950 text-sky-400 border border-sky-800">v2.2.0</span>
         </h1>
       </div>
       <div class="flex items-center gap-4 text-xs font-mono">
@@ -212,56 +212,115 @@
     let bat = 100.0;
     let heading = 0;
     let motorTemp = 32.0;
+    let windSpeed = 12.0;
     let mode = 'TAKEOFF';
+    let waypointIdx = 0;
     let incidents = [];
+
+    const SCENARIO_WAYPOINTS = {
+      patrol: [
+        { lat: START_LAT, lon: START_LON, alt: 30, spd: 18 },
+        { lat: START_LAT + 0.004, lon: START_LON, alt: 60, spd: 38 },
+        { lat: START_LAT + 0.004, lon: START_LON + 0.005, alt: 60, spd: 42 },
+        { lat: START_LAT, lon: START_LON + 0.005, alt: 50, spd: 36 },
+        { lat: START_LAT, lon: START_LON, alt: 10, spd: 15 },
+      ],
+      delivery: [
+        { lat: START_LAT, lon: START_LON, alt: 25, spd: 15 },
+        { lat: START_LAT + 0.008, lon: START_LON + 0.007, alt: 85, spd: 58 },
+        { lat: START_LAT + 0.008, lon: START_LON + 0.007, alt: 3, spd: 5 },
+        { lat: START_LAT + 0.008, lon: START_LON + 0.007, alt: 75, spd: 45 },
+        { lat: START_LAT, lon: START_LON, alt: 12, spd: 20 },
+      ],
+      inspection: [
+        { lat: START_LAT, lon: START_LON, alt: 45, spd: 22 },
+        { lat: START_LAT, lon: START_LON + 0.005, alt: 45, spd: 28 },
+        { lat: START_LAT + 0.002, lon: START_LON + 0.005, alt: 45, spd: 24 },
+        { lat: START_LAT + 0.002, lon: START_LON, alt: 45, spd: 28 },
+        { lat: START_LAT + 0.004, lon: START_LON, alt: 45, spd: 24 },
+        { lat: START_LAT + 0.004, lon: START_LON + 0.005, alt: 45, spd: 28 },
+        { lat: START_LAT, lon: START_LON, alt: 10, spd: 18 },
+      ]
+    };
+
+    function resetSimulationState() {
+      tick = 0;
+      waypointIdx = 0;
+      bat = 100.0;
+      lat = START_LAT;
+      lon = START_LON;
+      alt = 0;
+      spd = 0;
+      heading = 0;
+      motorTemp = 32.0;
+      windSpeed = 12.0;
+      mode = 'TAKEOFF';
+      incidents = [];
+      const feed = document.getElementById('incident-stream');
+      feed.replaceChildren();
+      const emptyState = document.createElement('div');
+      emptyState.className = 'text-slate-500 text-center py-8';
+      emptyState.textContent = 'No active safety violations detected. Normal flight operations.';
+      feed.appendChild(emptyState);
+      document.getElementById('incident-count').textContent = '0 incidents';
+      flightPath.setLatLngs([]);
+      droneMarker.setLatLng([START_LAT, START_LON]);
+    }
 
     function updateSimulation() {
       if (!isRunning) return;
       tick++;
 
       const scenario = document.getElementById('sel-scenario').value;
+      windSpeed = Math.max(0, 12.0 + Math.sin(tick * 0.4) * 4.5);
 
-      // Realistic flight kinetics
+      // Realistic flight kinetics by mission profile
       if (scenario === 'failsafe') {
         bat = Math.max(12.0, bat - 5.0);
         if (bat <= 15.0) {
           mode = 'RTL';
           alt = 40.0;
           spd = 35.0;
-          lat += (START_LAT - lat) * 0.1;
-          lon += (START_LON - lon) * 0.1;
-          recordIncident('CRITICAL_BATTERY', 'Battery level critical (12%). Emergency RTL initiated!', 'CRITICAL');
+          lat += (START_LAT - lat) * 0.12;
+          lon += (START_LON - lon) * 0.12;
+          recordIncident('CRITICAL_BATTERY', `Battery level critical (${bat.toFixed(1)}%). Emergency RTL initiated!`, 'CRITICAL');
+        } else {
+          mode = 'AUTO';
+          lat += 0.0004;
+          lon += 0.0004;
+          alt = 55.0;
+          spd = 42.0;
         }
       } else {
-        if (tick <= 5) {
-          mode = 'TAKEOFF';
-          alt = Math.min(alt + 15, 60);
-          spd = Math.min(spd + 6, 25);
-        } else if (tick <= 50) {
-          mode = 'AUTO';
-          heading = (tick * 12) % 360;
-          const rad = (heading * Math.PI) / 180;
-          lat += Math.cos(rad) * 0.00015;
-          lon += Math.sin(rad) * 0.00015;
-          alt = 60 + Math.sin(tick * 0.5) * 5;
-          spd = 42 + Math.cos(tick * 0.5) * 4;
-        } else if (tick <= 60) {
-          mode = 'LANDING';
-          alt = Math.max(0, alt - 10);
-          spd = Math.max(0, spd - 5);
+        const wps = SCENARIO_WAYPOINTS[scenario] || SCENARIO_WAYPOINTS.patrol;
+        const target = wps[waypointIdx % wps.length];
+        const dLat = target.lat - lat;
+        const dLon = target.lon - lon;
+        const dist = Math.hypot(dLat, dLon);
+
+        if (dist < 0.0003 && Math.abs(target.alt - alt) < 3) {
+          waypointIdx++;
+          if (waypointIdx >= wps.length) {
+            waypointIdx = 0;
+            bat = 100.0;
+            flightPath.setLatLngs([]);
+            mode = 'LANDED';
+          }
         } else {
-          tick = 0;
-          bat = 100.0;
-          lat = START_LAT;
-          lon = START_LON;
-          alt = 0;
-          spd = 0;
-          flightPath.setLatLngs([]);
+          const step = 0.00035;
+          if (dist >= 0.00005) {
+            lat += (dLat / dist) * Math.min(step, dist);
+            lon += (dLon / dist) * Math.min(step, dist);
+            heading = ((Math.atan2(dLon, dLat) * 180) / Math.PI + 360) % 360;
+          }
+          alt += Math.sign(target.alt - alt) * Math.min(6, Math.abs(target.alt - alt));
+          spd += (target.spd - spd) * 0.35;
+          mode = waypointIdx === 0 ? 'TAKEOFF' : (target.alt <= 12 ? 'LANDING' : 'AUTO');
         }
         bat = Math.max(0, bat - 0.25);
       }
 
-      motorTemp = 32.0 + (spd / 100.0) * 28.0;
+      motorTemp = 32.0 + (spd / 100.0) * 32.0 + (windSpeed / 40.0) * 4.0;
 
       // Update Map elements
       const newPos = [lat, lon];
@@ -289,8 +348,21 @@
       document.getElementById('hud-temp').textContent = motorTemp.toFixed(1);
       document.getElementById('hud-mode').textContent = mode;
       document.getElementById('hud-heading').textContent = Math.round(heading);
+      document.getElementById('hud-wind').textContent = Math.round(windSpeed);
       document.getElementById('lbl-lat').textContent = lat.toFixed(6);
       document.getElementById('lbl-lon').textContent = lon.toFixed(6);
+
+      const altStatus = document.getElementById('hud-alt-status');
+      altStatus.textContent = alt > 120 ? 'CEILING' : 'SAFE';
+      altStatus.className = alt > 120 ? 'text-red-400 font-bold' : 'text-emerald-400';
+
+      const spdStatus = document.getElementById('hud-speed-status');
+      spdStatus.textContent = spd > 100 ? 'OVERSPEED' : 'NOMINAL';
+      spdStatus.className = spd > 100 ? 'text-amber-400 font-bold' : 'text-emerald-400';
+
+      const tmpStatus = document.getElementById('hud-temp-status');
+      tmpStatus.textContent = motorTemp > 85 ? 'OVERHEAT' : 'NORMAL';
+      tmpStatus.className = motorTemp > 85 ? 'text-red-400 font-bold' : 'text-emerald-400';
 
       // Dynamic battery color
       const batBar = document.getElementById('hud-battery-bar');
@@ -310,15 +382,36 @@
 
       const feed = document.getElementById('incident-stream');
       document.getElementById('incident-count').textContent = `${incidents.length} events`;
-      feed.innerHTML = incidents.map(item => `
-        <div class="p-2.5 rounded border ${item.severity === 'CRITICAL' ? 'bg-red-950/40 border-red-800/80 text-red-200' : 'bg-amber-950/40 border-amber-800/80 text-amber-200'}">
-          <div class="flex items-center justify-between text-[10px] mb-1">
-            <span class="font-bold tracking-wider">${item.code}</span>
-            <span class="text-slate-400">${item.time}</span>
-          </div>
-          <div class="text-[11px] leading-tight">${item.msg}</div>
-        </div>
-      `).join('');
+
+      const fragment = document.createDocumentFragment();
+      for (const item of incidents) {
+        const card = document.createElement('div');
+        card.className = `p-2.5 rounded border ${
+          item.severity === 'CRITICAL'
+            ? 'bg-red-950/40 border-red-800/80 text-red-200'
+            : 'bg-amber-950/40 border-amber-800/80 text-amber-200'
+        }`;
+
+        const header = document.createElement('div');
+        header.className = 'flex items-center justify-between text-[10px] mb-1';
+
+        const codeEl = document.createElement('span');
+        codeEl.className = 'font-bold tracking-wider';
+        codeEl.textContent = item.code;
+
+        const timeEl = document.createElement('span');
+        timeEl.className = 'text-slate-400';
+        timeEl.textContent = item.time;
+
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'text-[11px] leading-tight';
+        bodyEl.textContent = item.msg;
+
+        header.append(codeEl, timeEl);
+        card.append(header, bodyEl);
+        fragment.appendChild(card);
+      }
+      feed.replaceChildren(fragment);
     }
 
     document.getElementById('btn-toggle').addEventListener('click', () => {
@@ -329,18 +422,8 @@
         : 'bg-amber-600 hover:bg-amber-500 text-white font-medium py-2 px-3 rounded-lg text-sm transition';
     });
 
-    document.getElementById('btn-reset').addEventListener('click', () => {
-      tick = 0;
-      bat = 100.0;
-      lat = START_LAT;
-      lon = START_LON;
-      alt = 0;
-      spd = 0;
-      incidents = [];
-      document.getElementById('incident-stream').innerHTML = '<div class="text-slate-500 text-center py-8">No active safety violations detected. Normal flight operations.</div>';
-      document.getElementById('incident-count').textContent = '0 incidents';
-      flightPath.setLatLngs([]);
-    });
+    document.getElementById('btn-reset').addEventListener('click', resetSimulationState);
+    document.getElementById('sel-scenario').addEventListener('change', resetSimulationState);
 
     setInterval(updateSimulation, 1500);
   </script>
