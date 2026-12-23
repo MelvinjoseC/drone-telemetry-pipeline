@@ -32,6 +32,17 @@ variable "kinesis_stream_name" {
   default     = "DroneDataStream"
 }
 
+variable "kinesis_stream_mode" {
+  type        = string
+  description = "Capacity mode for Kinesis Data Stream (ON_DEMAND or PROVISIONED)"
+  default     = "ON_DEMAND"
+
+  validation {
+    condition     = contains(["ON_DEMAND", "PROVISIONED"], var.kinesis_stream_mode)
+    error_message = "kinesis_stream_mode must be either ON_DEMAND or PROVISIONED."
+  }
+}
+
 variable "lambda_function_name" {
   type        = string
   description = "Name of the Lambda function that processes streams to S3"

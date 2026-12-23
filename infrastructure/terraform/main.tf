@@ -140,13 +140,13 @@ resource "aws_s3_bucket_logging" "telemetry_logging" {
 # ── Kinesis Data Stream (Ingestion Stream) ───────
 resource "aws_kinesis_stream" "telemetry_stream" {
   name             = var.kinesis_stream_name
-  shard_count      = var.environment == "prod" ? 2 : 1 # Shard count for dev/prod
+  shard_count      = var.kinesis_stream_mode == "PROVISIONED" ? (var.environment == "prod" ? 2 : 1) : null
   retention_period = 24
   encryption_type  = "KMS"
   kms_key_id       = var.enable_kms_encryption ? aws_kms_key.telemetry_cmk[0].arn : "alias/aws/kinesis"
 
   stream_mode_details {
-    stream_mode = "ON_DEMAND"
+    stream_mode = var.kinesis_stream_mode
   }
 
   tags = {
