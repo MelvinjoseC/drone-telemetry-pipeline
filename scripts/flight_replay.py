@@ -44,8 +44,20 @@ def parse_ndjson(file_path: str) -> Iterator[Dict[str, Any]]:
                     print(f"[WARN] Skipping malformed JSON line: {e}", file=sys.stderr)
 
 
+_STRING_FIELDS = {
+    "drone_id",
+    "timestamp",
+    "flight_mode",
+    "status",
+    "geofence_id",
+    "source",
+    "schema_version",
+    "processed_at",
+}
+
+
 def parse_csv(file_path: str) -> Iterator[Dict[str, Any]]:
-    """Yield records from a CSV file with automatic numeric casting."""
+    """Yield records from a CSV file with type-aware numeric and boolean casting."""
     with open(file_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
@@ -53,10 +65,28 @@ def parse_csv(file_path: str) -> Iterator[Dict[str, Any]]:
             for k, v in row.items():
                 if v is None or v == "":
                     continue
+                val_str = v.strip()
+                if k in _STRING_FIELDS:
+                    record[k] = val_str
+                    continue
+                lower_val = val_str.lower()
+                if lower_val == "true":
+                    record[k] = True
+                    continue
+                if lower_val == "false":
+                    record[k] = False
+                    continue
                 try:
-                    record[k] = float(v) if "." in v else int(v)
+                    num = float(val_str)
+                    record[k] = (
+                        int(val_str)
+                        if num.is_integer()
+                        and "." not in val_str
+                        and "e" not in lower_val
+                        else num
+                    )
                 except ValueError:
-                    record[k] = v
+                    record[k] = val_str
             yield record
 
 
@@ -113,6 +143,14 @@ class FlightReplayer:
 
     def replay(self) -> Dict[str, Any]:
         """Execute playback sequence."""
+        if not self.records:
+            return {
+                "total_records": 0,
+                "sent": 0,
+                "errors": 0,
+                "speed": self.speed,
+            }
+
         total = len(self.records)
         print(f"[REPLAY START] Replaying {total} records at {self.speed}x speed...")
 
@@ -132,19 +170,20 @@ class FlightReplayer:
 
             prev_dt = cur_dt
 
-            # Optional UTC re-timestamping
+            # Copy record so restamping does not mutate caller-owned records
+            payload = dict(rec)
             if self.restamp:
-                rec["timestamp"] = (
+                payload["timestamp"] = (
                     datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 )
 
-            drone_id = rec.get("drone_id", "DRONE-REPLAY")
-            raw_payload = json.dumps(rec)
+            drone_id = str(payload.get("drone_id", "DRONE-REPLAY"))
+            raw_payload = json.dumps(payload)
 
             if self.dry_run or not self.kinesis_client:
                 print(
                     f"[{idx + 1}/{total}] [DRY-RUN] Replayed -> {drone_id} | "
-                    f"Alt: {rec.get('altitude_m', 0)}m | Bat: {rec.get('battery_pct', 0)}%"
+                    f"Alt: {payload.get('altitude_m', 0)}m | Bat: {payload.get('battery_pct', 0)}%"
                 )
                 sent_count += 1
             else:
@@ -156,7 +195,7 @@ class FlightReplayer:
                     )
                     sent_count += 1
                     print(
-                        f"[{idx + 1}/{total}] Streamed -> {drone_id} | Time: {rec['timestamp']}"
+                        f"[{idx + 1}/{total}] Streamed -> {drone_id} | Time: {payload['timestamp']}"
                     )
                 except Exception as e:
                     error_count += 1
