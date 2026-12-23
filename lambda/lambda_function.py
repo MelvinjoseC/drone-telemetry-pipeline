@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 import boto3
 from anomaly_detector import detect_anomalies
+from stream_aggregator import aggregate_stream_records
 from telemetry_model import validate_telemetry
 
 # ── Logging ───────────────────────────────────────
@@ -401,6 +402,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     error_count = 0
     quarantine_count = 0
     batch_items: List[Dict[str, Any]] = []
+    stored_payloads: List[Dict[str, Any]] = []
 
     for record in records:
         sequence_number = record.get("kinesis", {}).get("sequenceNumber")
@@ -423,6 +425,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     },
                 )
                 _emit_anomaly_events(payload)
+                stored_payloads.append(payload)
                 success_count += 1
 
         except Exception as e:
@@ -466,6 +469,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
             )
             for payload in batch_payloads:
                 _emit_anomaly_events(payload)
+            stored_payloads.extend(batch_payloads)
             success_count += len(batch_payloads)
         except Exception as batch_err:
             log_json(
@@ -481,6 +485,28 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 if seq and seq not in seen_failures:
                     batch_item_failures.append({"itemIdentifier": seq})
                     seen_failures.add(seq)
+
+    if stored_payloads:
+        try:
+            stream_metrics = aggregate_stream_records(stored_payloads)
+            total_dist = round(
+                sum(m["distance_flown_meters"] for m in stream_metrics.values()), 2
+            )
+            log_json(
+                "INFO",
+                "Batch stream analytics computed",
+                {
+                    "active_drones": len(stream_metrics),
+                    "total_distance_meters": total_dist,
+                    "drone_ids": list(stream_metrics.keys()),
+                },
+            )
+        except Exception as agg_err:
+            log_json(
+                "WARN",
+                f"Stream metrics aggregation skipped: {agg_err}",
+                {"error": str(agg_err)},
+            )
 
     log_json(
         "INFO",
