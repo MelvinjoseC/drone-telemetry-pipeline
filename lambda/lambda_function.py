@@ -19,7 +19,9 @@ import base64
 import json
 import logging
 import os
+import re
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -80,15 +82,25 @@ def build_s3_key(drone_id: str, timestamp_str: str) -> str:
     Build a Hive-compatible partitioned S3 path for easy querying via Athena/Glue.
     Example: telemetry/year=2024/month=01/day=15/hour=10/DRONE-001_2024-01-15T10-30-00Z.json
     """
+    safe_drone_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(drone_id or "UNKNOWN"))
     try:
-        dt = datetime.fromisoformat(timestamp_str.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(timestamp_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
     except Exception:
         dt = datetime.now(timezone.utc)
+
+    ts_part = dt.strftime("%Y-%m-%dT%H-%M-%S")
+    if dt.microsecond:
+        ts_part = f"{ts_part}.{dt.microsecond:06d}"
+    ts_part += "Z"
 
     return (
         f"telemetry/"
         f"year={dt.year}/month={dt.month:02d}/day={dt.day:02d}/hour={dt.hour:02d}/"
-        f"{drone_id}_{timestamp_str.replace(':', '-')}.json"
+        f"{safe_drone_id}_{ts_part}.json"
     )
 
 
@@ -155,7 +167,11 @@ def write_partition_manifest(
         "anomaly_records": anomaly_total,
     }
 
-    manifest_key = f"{prefix}_manifest_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    now_utc = datetime.now(timezone.utc)
+    unique_suffix = uuid.uuid4().hex[:8]
+    manifest_key = (
+        f"{prefix}_manifest_{now_utc.strftime('%Y%m%dT%H%M%SZ')}_{unique_suffix}.json"
+    )
     s3.put_object(
         Bucket=S3_BUCKET,
         Key=manifest_key,
@@ -192,7 +208,8 @@ def store_batch_to_s3(payloads: List[Dict[str, Any]]) -> List[str]:
 
     for prefix, group in partitions.items():
         ndjson_body = "\n".join(json.dumps(item) for item in group) + "\n"
-        key = f"{prefix}batch_{now_str}_{len(group)}_records.ndjson"
+        unique_suffix = uuid.uuid4().hex[:8]
+        key = f"{prefix}batch_{now_str}_{len(group)}_records_{unique_suffix}.ndjson"
 
         s3.put_object(
             Bucket=S3_BUCKET,
@@ -224,9 +241,13 @@ def quarantine_record(
     Prevents unrecoverable poison-pill records from stalling Kinesis shard processing.
     """
     now = datetime.now(timezone.utc)
-    seq = sequence_number or "unknown"
+    seq = re.sub(r"[^A-Za-z0-9_-]", "_", str(sequence_number or "unknown"))
+    unique_suffix = uuid.uuid4().hex[:8]
     dt_path = f"year={now.year}/month={now.month:02d}/day={now.day:02d}"
-    key = f"{DEAD_LETTER_PREFIX}/{dt_path}/dlq_{now.strftime('%Y%m%dT%H%M%SZ')}_{seq}.json"
+    key = (
+        f"{DEAD_LETTER_PREFIX}/{dt_path}/"
+        f"dlq_{now.strftime('%Y%m%dT%H%M%SZ')}_{seq}_{unique_suffix}.json"
+    )
 
     raw_data = ""
     try:
