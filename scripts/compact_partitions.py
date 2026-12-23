@@ -22,7 +22,9 @@ Author: Melvin Chacko Jose
 import argparse
 import json
 import os
+import posixpath
 import sys
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
@@ -43,7 +45,7 @@ def list_partition_objects(
         for obj in page.get("Contents", []):
             key = obj["Key"]
             # Skip manifests and already compacted batches
-            basename = os.path.basename(key)
+            basename = posixpath.basename(key)
             if (
                 basename.startswith("_manifest")
                 or basename.startswith("batch_")
@@ -52,8 +54,9 @@ def list_partition_objects(
             ):
                 continue
 
-            partition_dir = os.path.dirname(key) + "/"
-            partitions.setdefault(partition_dir, []).append(obj)
+            partition_dir = posixpath.dirname(key)
+            partition_prefix = f"{partition_dir}/" if partition_dir else ""
+            partitions.setdefault(partition_prefix, []).append(obj)
 
     return partitions
 
@@ -100,9 +103,8 @@ def compact_partition(
     # Build compacted NDJSON body
     ndjson_body = "\n".join(json.dumps(r) for r in records) + "\n"
     now_str = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    compacted_key = (
-        f"{partition_prefix}compacted_{now_str}_{len(records)}_records.ndjson"
-    )
+    unique_suffix = uuid.uuid4().hex[:8]
+    compacted_key = f"{partition_prefix}compacted_{now_str}_{len(records)}_records_{unique_suffix}.ndjson"
 
     # 1. Write compacted file
     s3_client.put_object(
@@ -115,22 +117,32 @@ def compact_partition(
 
     # 2. Delete old small files in chunks of 1000 (S3 DeleteObjects limit)
     deleted_count = 0
+    delete_errors: List[Dict[str, Any]] = []
     chunk_size = 1000
     for i in range(0, len(keys_to_delete), chunk_size):
         chunk = keys_to_delete[i : i + chunk_size]
         del_resp = s3_client.delete_objects(
-            Bucket=bucket, Delete={"Objects": chunk, "Quiet": True}
+            Bucket=bucket, Delete={"Objects": chunk, "Quiet": False}
         )
         deleted_count += len(del_resp.get("Deleted", []))
+        errors = del_resp.get("Errors", [])
+        if errors:
+            delete_errors.extend(errors)
+            for err in errors:
+                print(
+                    f"   [WARN] Failed deleting {err.get('Key')}: {err.get('Message')}",
+                    file=sys.stderr,
+                )
 
     print(f"   [OK] Purged {deleted_count} individual small files.")
 
     return {
         "partition": partition_prefix,
-        "status": "SUCCESS",
+        "status": "PARTIAL_SUCCESS" if delete_errors else "SUCCESS",
         "records_compacted": len(records),
         "compacted_key": compacted_key,
         "deleted_count": deleted_count,
+        "delete_errors": len(delete_errors),
     }
 
 
